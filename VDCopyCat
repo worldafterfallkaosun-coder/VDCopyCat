@@ -21,33 +21,10 @@ silent=Enum.KeyCode.End,
 },
 parry={
 enabled=true,
-via="game",
-range=12,
-frontDot=0.15,
-hitGuess=0.16,
-arriveLead=0.38,
-slack=0.33,
-skipHopeless=true,
-fireUnknown=false,
-minChance=0.15,
-minPlays=6,
-jitter=0.004,
-spacing=0.5,
 autoEquip=true,
-learn=true,
-minDelay=0,
-maxDelay=0.7,
-pollWindow=0.5,
-lead=0.12,
-useServerCd=true,
-minPriority=Enum.AnimationPriority.Action,
-predict=false,
-preRange=13,
-preDot=0.5,
-preClose=3,
-preHold=0.08,
-preGap=2.5,
-preMemory=30,
+autoLead=true,
+early=false,
+leadTime=0.06,
 },
 dodge={
 enabled=true,
@@ -224,7 +201,6 @@ ring={
 enabled=true,
 cone=true,
 coneDeg=40,
-learnRange=true,
 thickness=0.45,
 onTop=false,
 ready=Color3.fromRGB(54,209,224),
@@ -298,12 +274,17 @@ button=true,
 vault={
 enabled=true,
 fast=true,
-speed=1.8,
-range=9,
-minSpeed=7,
-runRatio=0.92,
-angle=55,
-gap=0.55,
+reach=5,
+cooldown=0.6,
+},
+nextk={
+enabled=true,
+esp=true,
+chance=true,
+killer=true,
+top=1,
+roundEsp=false,
+alert=true,
 },
 melee={
 enabled=true,
@@ -1126,37 +1107,15 @@ end
 end)
 if not ok or not Gun.fire then log("GUN","remote Twist of Fate ga ketemu")end
 end)
-local Parry={
-watched=setmetatable({},{__mode="k"}),last=0,cdUntil=0,remote=nil,
-hits={},
-shift={},
-stat={},
-recent={},hpHum=nil,
-}
-local parrySeenAt,parryWhyAt,parryCdAt,parryHpAt,parryHopeAt=0,0,0,0,0
-local function shortKey(key)
-return tostring(key):match("%d+")or tostring(key)
-end
-local function statOf(key)
-local s=Parry.stat[key]
-if not s then
-s={plays=0,hits=0}
-Parry.stat[key]=s
-end
-return s
-end
-local function hitFor(key)
-local h=Parry.hits[key]
-if not h or#h==0 then return CFG.parry.hitGuess,false end
-local s=table.clone(h)
-table.sort(s)
-return s[math.max(1,math.ceil(#s*0.25))],true
-end
-local function planDelay(key)
-local hit,known=hitFor(key)
-local d=hit-CFG.parry.arriveLead-(Net.rtt+Net.jitter)+(Parry.shift[key]or 0)
-return d,hit,known
-end
+local Parry
+Parry=setmetatable({hits={},shift={},stat={},recent={},reach=20},{__index=function(t,k)
+local dv=rawget(t,"dv")
+if k=="last"then return dv and dv.getLast()or 0
+elseif k=="nFire"then return dv and dv.state.fired or 0
+elseif k=="nOk"then return dv and dv.state.landed or 0
+elseif k=="nMiss"then return dv and dv.state.missed or 0 end
+return nil
+end})
 local function findDagger()
 local c=myChar()
 if not c then return nil end
@@ -1166,432 +1125,1550 @@ local bp=LP:FindFirstChildOfClass("Backpack")
 t=bp and bp:FindFirstChild("Parrying Dagger")
 return t,false
 end
-local PG={inst=nil,class=nil,scanAt=0,gap=1.5,lastTool=nil,noGc=false,whyAt=0,missAt=0}
-local function pgClass()
-if PG.class==nil then
-local ok,m=pcall(function()return require(RS.Modules.Items.ParryingDagger.ParryClient)end)
-PG.class=(ok and type(m)=="table"and m)or false
-end
-return PG.class or nil
-end
-local function pgScore(t)
-local ch=myChar()
-if not ch or rawget(t,"character")~=ch then return 0 end
-local tool=rawget(t,"tool")
-if typeof(tool)~="Instance"then return 0 end
-if tool:IsDescendantOf(ch)then return 3 end
-if tool:IsDescendantOf(LP)then return 2 end
-return 0
-end
-local function pgIsClient(t)
-local ok,res=pcall(function()
-if typeof(rawget(t,"parryEvent"))~="Instance"or typeof(rawget(t,"tool"))~="Instance"then return false end
-if rawget(t,"player")~=LP then return false end
-local cls=pgClass()
-if cls and getmetatable(t)~=cls then return false end
-return type(t.Parry)=="function"and type(t.CanUse)=="function"
-end)
-return ok and res==true
-end
-function PG.scanRaw()
-PG.scanAt=os.clock()
-if not getgc then
-PG.noGc=true
-return nil,0
-end
-local ok,list=pcall(getgc,true)
-if not ok or type(list)~="table"then return nil,0 end
-local best,bestScore,n=nil,0,0
-for i=1,#list do
-if i%1500==0 then task.wait()end
-local t=list[i]
-if type(t)=="table"and rawget(t,"parryEvent")~=nil and pgIsClient(t)then
-n=n+1
-local sc=pgScore(t)
-if sc>bestScore then best,bestScore=t,sc end
-end
-end
-return best,n
-end
-local function pgScan()
-if PG.busy then return nil,0 end
-PG.busy=true
-local okp,best,n=pcall(PG.scanRaw)
-PG.busy=false
-PG.scanAt=os.clock()
-if okp then return best,n end
-return nil,0
-end
-local function pgCached()
-local c=PG.inst
-if c then
-local ok,sc=pcall(pgScore,c)
-if ok and sc>=2 then return c end
-PG.inst=nil
-end
-return nil
-end
-local function pgPrewarm()
-if CFG.parry.via~="game"or not CFG.parry.enabled or PG.noGc then return end
-local tool=findDagger()
-if tool~=PG.lastTool then
-PG.lastTool=tool
-PG.inst=nil
-PG.gap,PG.scanAt=1.5,0
-end
-if not tool or pgCached()then return end
-local now=os.clock()
-if now-PG.scanAt<PG.gap or PG.busy then return end
-local c,n=pgScan()
-if c then
-PG.inst,PG.gap=c,1.5
-log("PARRY","ParryClient game ketemu: animasi + cooldown UI sekarang ikut game")
-else
-PG.gap=math.min(PG.gap*1.6,45)
-if now-PG.missAt>8 then
-PG.missAt=now
-log("PARRY",string.format("ParryClient game belum ketemu (kandidat %d, cari lagi %.0fs) -> sementara pakai input",n,PG.gap))
-end
-end
-end
-local function pgBlock(c,ignoreEquip)
-if c.isSilenced then return"kena silence"end
-if c.isParryLocked then return"parry nyangkut permanent, nunggu killer mukul (UI game cooldown)"end
-if c.isParryOnCooldown then return"masih cooldown di UI game"end
-if c.isParryResolving then return"game masih nunggu hasil parry dari server"end
-local ok,low=pcall(c._isLowHealth,c)
-if ok and low then return"HP < 50% (ParryClient._isLowHealth)"end
-local ok2,busy=pcall(c._isBusy,c)
-if ok2 and busy then return"karakter lagi action lain (vault/repair/heal/dll)"end
-if not ignoreEquip then
-local ok3,eq=pcall(c._isEquipped,c)
-if ok3 and not eq then return"dagger belum di-equip"end
-end
-return nil
-end
 local function parryReady(now)
 if not CFG.parry.enabled then return false end
-if now-Parry.last<CFG.parry.spacing then return false end
-local hum=myHum()
-if not hum or hum.Health<=0 or hum.Health<hum.MaxHealth*0.5 then return false end
-if CFG.parry.via=="game"then
-local c=pgCached()
-if c then return pgBlock(c,true)==nil end
+local dv=rawget(Parry,"dv")
+if not dv then return true end
+local ok,r=pcall(dv.ready,now)
+return ok and r==true
 end
-if CFG.parry.useServerCd and now<Parry.cdUntil then return false end
-return true
+----------------------------------------------------------------- AUTO PARRY = DV_AutoParry_v6
+-- logika parry DV v6 (deteksi animasi killer, Auto Lead, Early, SpearState Veil, catatan window)
+-- jalan apa adanya; toggle/lead-nya ikut config hub (parry.enabled, autoEquip, autoLead, early, leadTime)
+;(function(HUB, Parry)
+--[[
+	District Violence | Auto Parry + Auto Equip Parrying Dagger  (v6)
+	Executor : Delta (client-side only)
+
+	Dibuat dari log v5 (Masked, ping ~110ms). Yang ketemu dan yang diubah:
+	1. Server jawab parry LANGSUNG (~sebesar ping). Hasil 8 parry otomatis kepisah rapi lewat
+	   "gap" (detik parry nyampe server sebelum hit): gap <= +0.03 = gagal cd 0 (telat),
+	   +0.05..+0.08 = KENA, +0.09 = gagal cd 60 (kecepetan, kena hukuman). Window sempit, kira2
+	   0.04..0.085s. Lead 0.15 di v5 kegedean, default sekarang 0.06.
+	2. Impact serangan tergantung jarak: dekat (d<4) ~0.06s setelah animasi keliatan, jauh
+	   0.15..0.2s. v5 nyampur semua jarak jadi tebakannya meleset. Sekarang diukur per jarak
+	   (dekat / sedang / jauh), dipelajari dari hit DAN dari parry kena.
+	3. Auto Lead belajar dari jawaban server: gagal cd 0 = telat (lead naik), gagal cd>0 =
+	   kecepetan (lead turun), dan kalau udah >= 3 parry kena, lead = median gap yang kena.
+	4. Catatan window dipisah 3: KENA / TELAT(cd0) / KECEPETAN(cd>0) + kira2 batas window.
+	5. "dagger cooldown/kekunci" pas kena hit itu normal (abis parry kena dagger kekunci sampai
+	   kena hit berikutnya, lalu cd 60s), ga lagi ditulis REAKSI MENTOK dan dihitung "kunci".
+	6. Early (lungehold) default OFF: parry kecepetan dihukum cd 60s.
+	7. Log "lolos" karena killer ga ngadep / jauh (nyerang orang lain) ga lagi dicatat.
+	8. Dari v5: log alasan miss (dv_parry_log.txt), SpearState Veil, filter jarak deteksi.
+]]
+
+local Players    = game:GetService("Players")
+local RS         = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local UIS        = game:GetService("UserInputService")
+local Stats      = game:GetService("Stats")
+
+local lp   = Players.LocalPlayer
+local genv = (getgenv and getgenv()) or _G
+
+if genv.__DV_PARRY_CLEANUP then
+	pcall(genv.__DV_PARRY_CLEANUP)
 end
-local function parryNow(entry,plan)
-if not CFG.parry.enabled then return false end
-local now=os.clock()
-if now-Parry.last<CFG.parry.spacing then return false end
--- v19: dodge + parry nembak barengan di animasi yang sama -> dodge lolos, parry kosong, kena cooldown 60 dtk.
--- Sekarang kalau dodge mau jalan, parry ngalah (kecuali parryFirst dinyalain).
-if not entry.pre and not CFG.dodge.onlyCooldown and Parry.dodgeWants and entry.k and Parry.dodgeWants(entry.k)then
-if now-(Parry.dgYieldAt or-10)>2 then
-Parry.dgYieldAt=now
-log("PARRY","parry ngalah: dodge yang jalan (parry meleset = cooldown 60 dtk)")
+
+local CFG = {
+	RANGE        = 20,    -- melee: killer harus lebih dekat dari ini pas parry ditembak (studs)
+	RANGE_RANGED = 70,    -- fallback buat killer jarak jauh kalau remote SpearState ga ketemu
+	EQUIP_RANGE  = 45,    -- Auto Equip aktif kalau killer lebih dekat dari ini
+	DETECT_RANGE = 90,    -- animasi killer di luar jarak ini diabaikan total
+	MELEE_TRACK  = 45,    -- serangan melee dicatat sebagai attempt kalau killer sedekat ini
+	HOLD_RANGE   = 30,    -- lungehold dianggap peringatan kalau killer sedekat ini
+	NEAR         = 4,     -- bucket jarak: dekat < NEAR, sedang < MID, jauh >= MID (studs)
+	MID          = 9,
+	LEAD_MIN     = 0.02,  -- batas lead hasil Auto Lead
+	LEAD_MAX     = 0.15,
+	FACING_DOT   = 0.0,   -- killer harus kira-kira ngadep lo (1 = lurus, 0 = samping, -1 = belakang)
+	DEBOUNCE     = 0.5,   -- jeda minimal antar parry (detik)
+	FACE_KILLER  = true,  -- snap badan + kamera ke killer pas parry
+	DEFAULT_HIT  = 0.30,  -- tebakan impact (detik dari awal animasi) kalau belum ada data
+	HOLD_IMPACT  = 0.65,  -- tebakan awal lungehold -> impact (detik), dipelajari otomatis
+	LATE_GRACE   = 0.05,  -- masih boleh nembak segini lewat dari impact
+	HIT_RADIUS   = 14,    -- survivor yang HP-nya turun dianggap kena kalau killer sedekat ini
+	LEARN_HITS   = 2,
+	LEARN_RATIO  = 0.25,
+	STUCK_AFTER  = 2.5,
+	SPEAR_RADIUS = 6.5,   -- tombak dianggap ngarah ke lo kalau titik terdekatnya segini (studs)
+	SPEAR_STEP   = 0.01,
+	SPEAR_WALL   = true,  -- tombak yang ketutup tembok sebelum nyampe lo diabaikan
+	MAX_PING     = 1.5,
+	ATTACK_FILE  = "dv_attack_anims.txt",
+	HITS_FILE    = "dv_hit_offsets_v4.txt",
+	LOG_FILE     = "dv_parry_log.txt",
+	WIN_FILE     = "dv_parry_window_v6.txt",
+	ATTACK_WORDS = { "attack", "swing", "slash", "strike", "stab", "lunge", "swipe", "melee", "chop" },
+	IGNORE_WORDS = { "idle", "walk", "run", "sprint", "carry", "hook", "vault", "pallet", "stun",
+		"emote", "break", "drop", "pickup", "hurt", "injur", "crawl", "hold", "wipe", "parried", "kick" },
+	MARKER_WORDS = { "hit", "damage", "impact", "strike", "slash", "swing", "attack", "lunge", "stab" },
+}
+
+local ID_LUNGEHOLD = "129626174716003"
+local ID_PARRIED   = "70835133748914"
+local SPEAR_G      = Vector3.new(0, -98.1, 0)
+
+-- animasi serangan dasar (Animations.lua Slasher): id -> tebakan impact (detik)
+local KNOWN = {
+	["113691709436161"] = 0.20, -- Slasher "attack"
+	["111920872708571"] = 0.15, -- Masked attack (dari log)
+}
+
+-- impact (detik dari animasi keliatan) per jarak killer->lo pas animasi mulai.
+-- n = dekat, m = sedang, f = jauh. Seed dari log 7 Des 2026 (ping ~110ms);
+-- diganti hasil ukur begitu ada sampel.
+local KNOWN_B = {
+	["111920872708571"] = { n = 0.06, m = 0.15, f = 0.19 }, -- Masked attack
+}
+
+-- animasi yang pasti bukan serangan
+local NEVER = {
+	["129626174716003"] = true, -- lungehold (fase nahan tombol)
+	["111387253672755"] = true, -- kick
+	["98704572602731"]  = true, -- StunAnimation
+	["72346764885778"]  = true, -- WallHitStun
+	["77647134875637"]  = true, -- WipeMachete
+	["70835133748914"]  = true, -- Parried
+	["127657662249554"] = true, -- Vault
+	["135181748009911"] = true, -- BreakPallet
+	["108286715411226"] = true, -- carry pickup
+	["87833180786200"]  = true, -- carry idle
+}
+
+-- toggle DV (parry/equip/auto/early/lead) dibaca dan ditulis langsung ke config hub VDCopyCat
+local PMAP = { parry = "enabled", equip = "autoEquip", auto = "autoLead", early = "early", lead = "leadTime" }
+local stateRaw = { fired = 0, landed = 0, missed = 0, skipped = 0, wasted = 0, unattrib = 0, locked = 0 }
+local state = setmetatable({}, {
+	__index = function(_, k)
+		local m = PMAP[k]
+		if m then return HUB.parry[m] end
+		return stateRaw[k]
+	end,
+	__newindex = function(_, k, v)
+		local m = PMAP[k]
+		if m then HUB.parry[m] = v else stateRaw[k] = v end
+	end,
+})
+local attackIds, hits, seen, hitCount = {}, {}, {}, {}
+local conns = {}
+local running = true
+
+local statusLbl, logLbl, missLbl, winLbl, leadLbl, statLbl
+local function setStatus(t) if statusLbl then statusLbl.Text = t end end
+local function setLog(t) if logLbl then logLbl.Text = t end end
+local function setMiss(t) if missLbl then missLbl.Text = t end end
+local function paintLead()
+	if leadLbl then leadLbl.Text = string.format("lead %.2fs", state.lead) end
 end
-return false
+
+----------------------------------------------------------------
+-- util + file
+----------------------------------------------------------------
+local function flat(v)
+	return Vector3.new(v.X, 0, v.Z)
 end
-local hum,char=myHum(),myChar()
-if not hum or hum.Health<=0 or not char then return false end
-local via=CFG.parry.via
-local gcl=nil
-if via=="game"then
-gcl=pgCached()
-if not gcl then via="input"end
+
+local function myHrp()
+	local c = lp.Character
+	return c and c:FindFirstChild("HumanoidRootPart")
 end
-if gcl then
-local why=pgBlock(gcl,true)
-if why then
-if now-parryCdAt>2 then
-parryCdAt=now
-log("PARRY","ga dikirim: "..why)
+
+local function hasWord(str, words)
+	for _, w in ipairs(words) do
+		if str:find(w, 1, true) then return true end
+	end
+	return false
 end
-return false
+
+local function median(list)
+	local t = {}
+	for i, v in ipairs(list) do t[i] = v end
+	table.sort(t)
+	local n = #t
+	if n == 0 then return nil end
+	if n % 2 == 1 then return t[(n + 1) / 2] end
+	return (t[n / 2] + t[n / 2 + 1]) / 2
 end
-else
-if CFG.parry.useServerCd and now<Parry.cdUntil then
-if now-parryCdAt>2 then
-parryCdAt=now
-log("PARRY",string.format("parry masih cooldown %.1fs lagi, ga dikirim",Parry.cdUntil-now))
+
+local function readFile(name)
+	if not (readfile and isfile) then return "" end
+	local ok, txt = pcall(function()
+		return isfile(name) and readfile(name) or ""
+	end)
+	return ok and tostring(txt) or ""
 end
-return false
+
+local function writeFile(name, txt)
+	if writefile then pcall(writefile, name, txt) end
 end
-if hum.Health<hum.MaxHealth*0.5 then
-if now-parryHpAt>3 then
-parryHpAt=now
-log("PARRY","HP < 50%: game nolak parry (ParryClient._isLowHealth)")
+
+local function saveAttackIds()
+	local list = {}
+	for id in pairs(attackIds) do list[#list + 1] = id end
+	writeFile(CFG.ATTACK_FILE, table.concat(list, "\n"))
 end
-return false
+
+local function saveHits()
+	local out = {}
+	for id, h in pairs(hits) do
+		local parts = {}
+		for i, v in ipairs(h.list) do parts[i] = string.format("%.4f", v) end
+		out[#out + 1] = id .. " " .. table.concat(parts, ",")
+	end
+	writeFile(CFG.HITS_FILE, table.concat(out, "\n"))
 end
+
+for id in readFile(CFG.ATTACK_FILE):gmatch("%d+") do
+	attackIds[id] = true
 end
-local tool,equipped=findDagger()
-if not tool then
-if now-parryWhyAt>3 then
-parryWhyAt=now
-log("PARRY","Parrying Dagger ga ada di tangan / backpack")
+for id, csv in readFile(CFG.HITS_FILE):gmatch("(%w+)%s+([%d%.,]+)") do
+	local list = {}
+	for num in csv:gmatch("[%d%.]+") do
+		local v = tonumber(num)
+		if v then list[#list + 1] = v end
+	end
+	if #list > 0 then
+		hits[id] = { list = list, med = median(list), n = #list }
+	end
 end
-return false
+
+local function addHit(id, off)
+	local h = hits[id]
+	if not h then
+		h = { list = {}, med = off, n = 0 }
+		hits[id] = h
+	end
+	table.insert(h.list, off)
+	if #h.list > 8 then table.remove(h.list, 1) end
+	h.med = median(h.list)
+	h.n = #h.list
+	saveHits()
 end
-if not equipped then
-if not CFG.parry.autoEquip then return false end
-hum:EquipTool(tool)
-local t1=os.clock()
-repeat RunService.Heartbeat:Wait()until(select(2,findDagger()))or os.clock()-t1>0.12
+
+----------------------------------------------------------------
+-- log file (ditulis tiap ~2 detik kalau ada baris baru)
+----------------------------------------------------------------
+local logLines, logDirty, lastFlush = {}, false, 0
+
+local function pushLog(line)
+	logLines[#logLines + 1] = string.format("[%s] %s", os.date("%H:%M:%S"), line)
+	if #logLines > 250 then table.remove(logLines, 1) end
+	logDirty = true
 end
-if gcl then
-local why=pgBlock(gcl,false)
-if why then
-if now-parryCdAt>2 then
-parryCdAt=now
-log("PARRY","ga dikirim: "..why)
+
+local function flushLog(force)
+	if not logDirty then return end
+	if not force and os.clock() - lastFlush < 2 then return end
+	lastFlush, logDirty = os.clock(), false
+	writeFile(CFG.LOG_FILE, table.concat(logLines, "\n"))
 end
-return false
+
+----------------------------------------------------------------
+-- catatan parry window
+-- gap = perkiraan detik parry nyampe server SEBELUM hit (+ = sebelum, - = sesudah)
+-- ok    = parry kena
+-- late  = server bilang gagal, cd = 0   (kemungkinan nyampe kebelakangan)
+-- early = server bilang gagal, cd > 0   (kemungkinan nyampe kecepetan, kena hukuman cooldown)
+----------------------------------------------------------------
+local win = { ok = {}, late = {}, early = {} }
+local WIN_TAGS = { "ok", "late", "early" }
+local lastWinText = ""
+
+local function cleanTag(s)
+	return (tostring(s or "?"):gsub("%s+", "_"))
 end
+
+local function saveWindow()
+	local out = {}
+	for _, tag in ipairs(WIN_TAGS) do
+		for _, e in ipairs(win[tag]) do
+			out[#out + 1] = string.format("%s %s %s %.4f %.4f %.3f %.3f",
+				tag, cleanTag(e.kind), cleanTag(e.kname), e.gap, e.pred or 0, e.rtt, e.lead)
+		end
+	end
+	writeFile(CFG.WIN_FILE, table.concat(out, "\n"))
 end
-Parry.last=os.clock()
-entry.fired=Parry.last
-Parry.nFire=(Parry.nFire or 0)+1
-local before=char:GetAttribute("ParryLands")or 0
-if gcl then
-task.spawn(function()
-local okp,err=pcall(gcl.Parry,gcl)
-if not okp then log("PARRY","ParryClient:Parry error: "..tostring(err))end
+
+for line in readFile(CFG.WIN_FILE):gmatch("[^\n]+") do
+	local tag, kind, kname, gap, pred, r, l =
+		line:match("^(%a+)%s+(%S+)%s+(%S+)%s+(%-?[%d%.]+)%s+(%-?[%d%.]+)%s+([%d%.]+)%s+([%d%.]+)")
+	if tag and win[tag] then
+		table.insert(win[tag], { kind = kind, kname = kname, gap = tonumber(gap) or 0, pred = tonumber(pred),
+			rtt = tonumber(r) or 0, lead = tonumber(l) or 0 })
+	end
+end
+
+local function statOf(list, key)
+	local t = {}
+	for _, e in ipairs(list) do t[#t + 1] = e[key] end
+	if #t == 0 then return nil end
+	table.sort(t)
+	return t[1], median(t), t[#t], #t
+end
+
+local function windowText()
+	local lines = {}
+	local mn, md, mx, n = statOf(win.ok, "gap")
+	if n then
+		lines[#lines + 1] = string.format("KENA n=%d: gap %.2f..%.2f (med %.2f)", n, mn, mx, md)
+	else
+		lines[#lines + 1] = "KENA: belum ada parry kena"
+	end
+	local _, _, lmx, ln = statOf(win.late, "gap")
+	local emn, _, _, en = statOf(win.early, "gap")
+	local parts = {}
+	if ln then parts[#parts + 1] = string.format("telat(cd0) gap <= %+.2f (n=%d)", lmx, ln) end
+	if en then parts[#parts + 1] = string.format("kecepetan(cd>0) gap >= %+.2f (n=%d)", emn, en) end
+	if #parts > 0 then lines[#lines + 1] = table.concat(parts, " | ") end
+	if ln and en then
+		if lmx < emn then
+			lines[#lines + 1] = string.format("kira2 window: gap %.2f..%.2f sebelum hit", lmx, emn)
+		else
+			lines[#lines + 1] = "kira2 window: data bentrok (ping goyang), kumpulin lagi"
+		end
+	end
+	if lastWinText ~= "" then lines[#lines + 1] = lastWinText end
+	return table.concat(lines, "\n")
+end
+
+local function paintWindow()
+	if winLbl then winLbl.Text = windowText() end
+end
+
+----------------------------------------------------------------
+-- ID animasi serangan bawaan + killer detection
+----------------------------------------------------------------
+local builtinIds = {}
+local function addMoves(tbl)
+	for _, moves in pairs(tbl) do
+		for _, asset in pairs(moves) do
+			local id = tostring(asset):match("%d+")
+			if id then builtinIds[id] = true end
+		end
+	end
+end
+local okMoves, Moves = pcall(function()
+	return require(RS.Killers.Moves)
 end)
-elseif via=="input"then
-if CFG.parry.via=="game"and now-parryWhyAt>3 then
-parryWhyAt=now
-log("PARRY","pakai input tombol item dulu (ParryClient belum ketemu)")
+if okMoves and type(Moves) == "table" then
+	addMoves(Moves)
 end
-local ok=press(getBind("kb_item","MouseButton2"),0.04,"vim")
-if not ok then press(getBind("kb_item","MouseButton2"),0.04,"all")end
-else
-local ev=Parry.remote
-if not(ev and ev.Parent)then
-local okf,r=pcall(function()return RS.Remotes.Items["Parrying Dagger"].parry end)
-if okf and r then
-ev=r
-Parry.remote=r
+addMoves({
+	Slasher     = { "rbxassetid://134862031194933", "rbxassetid://136973921948245" },
+	Stalker     = { "rbxassetid://85894094209457",  "rbxassetid://110045688062234" },
+	Masked      = { "rbxassetid://110441838520158" },
+	Killer      = { "rbxassetid://108114231850675" },
+	Hidden      = { "rbxassetid://129570234771869", "rbxassetid://130915693370693" },
+	Abysswalker = { "rbxassetid://86213737463907",  "rbxassetid://100395868673407" },
+	Veil        = { "rbxassetid://110881025348309" },
+	Cure        = { "rbxassetid://119792658841268", "rbxassetid://81019828986691" },
+})
+
+local function isAttackAnim(id, name)
+	if NEVER[id] then return false end
+	if KNOWN[id] or builtinIds[id] or attackIds[id] then return true end
+	if hasWord(name, CFG.IGNORE_WORDS) then return false end
+	return hasWord(name, CFG.ATTACK_WORDS)
 end
+
+local function isKiller(plr)
+	if plr == lp then return false end
+	local team = plr.Team
+	if team then
+		local tn = tostring(team.Name):lower()
+		if tn:find("killer", 1, true) then return true end
+		if tn:find("surviv", 1, true) then return false end
+	end
+	local char = plr.Character
+	if not char then return false end
+	return char:GetAttribute("TerrorRadius") ~= nil
+		or char:GetAttribute("MorphedKiller") ~= nil
+		or char:GetAttribute("IsCarrying") ~= nil
+		or char:FindFirstChild("Weapon") ~= nil
 end
-if not ev then
-log("PARRY","remote parry ga ketemu")
-return false
+
+local function nearestKillerHrp()
+	local me = myHrp()
+	if not me then return nil end
+	local best, bestD
+	for _, plr in ipairs(Players:GetPlayers()) do
+		local k = isKiller(plr) and plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+		if k then
+			local d = (k.Position - me.Position).Magnitude
+			if not bestD or d < bestD then best, bestD = k, d end
+		end
+	end
+	return best, bestD
 end
-if now-parryWhyAt>6 then
-parryWhyAt=now
-log("PARRY","PERINGATAN: via remote = tanpa animasi & UI cooldown game ga ikut. Pakai Via: GAME.")
+
+-- kenapa lo ga bisa parry sama sekali (spectator, mati, dst)
+local function selfState()
+	local char = lp.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not (char and hum) then return "ga ada karakter" end
+	if hum.Health <= 0 then return "kamu mati" end
+	if lp:GetAttribute("IsDead") then return "kamu mati/spectator (IsDead)" end
+	local team = lp.Team
+	if team and tostring(team.Name):lower():find("spect", 1, true) then return "kamu spectator" end
+	return nil
 end
-ev:FireServer(char)
+
+----------------------------------------------------------------
+-- marker di dalam animasi (buat nebak waktu impact)
+----------------------------------------------------------------
+local clipInfo = {}
+local function loadClip(id)
+	if id == "?" or clipInfo[id] ~= nil then return end
+	clipInfo[id] = false
+	task.spawn(function()
+		local info = { markers = {} }
+		local ok, seq = pcall(function()
+			return game:GetService("AnimationClipProvider"):GetAnimationClipAsync("rbxassetid://" .. id)
+		end)
+		if ok and seq and seq:IsA("KeyframeSequence") then
+			for _, kf in ipairs(seq:GetKeyframes()) do
+				for _, ch in ipairs(kf:GetChildren()) do
+					if ch:IsA("KeyframeMarker") then
+						table.insert(info.markers, { name = ch.Name, time = kf.Time })
+						if hasWord(ch.Name:lower(), CFG.MARKER_WORDS)
+							and (not info.impact or kf.Time < info.impact) then
+							info.impact = kf.Time
+						end
+					end
+				end
+			end
+		end
+		clipInfo[id] = info
+	end)
 end
-if entry.pre then
-log("PARRY",string.format("kirim parry ANTISIPASI via %s (killer %.1f stud | ping %.0f ms | fps %.0f)",
-gcl and"GAME"or via:upper(),entry.dist or 0,Net.rtt*1000,1/Net.frameDt))
-else
-log("PARRY",string.format("kirim parry [%s] via %s delay %.2f (%.0f ms setelah animasi mulai, ping %.0f ms, fps %.0f)",
-shortKey(entry.key),gcl and"GAME"or via:upper(),plan or 0,(Parry.last-entry.t0)*1000,Net.rtt*1000,1/Net.frameDt))
-end
-task.delay(0.9,function()
-if not alive()then return end
-local after=(myChar()==char)and(char:GetAttribute("ParryLands")or 0)or before
-local ok=after>before
-entry.landed=ok
-if ok and entry.near then
-local st=statOf(entry.key)
-st.hits=st.hits+1
-end
-local extra=""
-if not ok and entry.hit and entry.fired then
-local h,f=entry.hit-entry.t0,entry.fired-entry.t0
-local margin=h-Net.rtt-f
-extra=string.format(" | margin %+.0f ms (negatif = telat)",margin*1000)
-if margin<0 or margin>CFG.parry.arriveLead+0.2 then
-local old=Parry.shift[entry.key]or 0
-Parry.shift[entry.key]=math.clamp(old+0.85*(margin-CFG.parry.arriveLead),-0.35,0.35)
-extra=extra..string.format(" -> koreksi %+.0f ms",(Parry.shift[entry.key]-old)*1000)
-end
-end
-log("PARRY",string.format("[%s] delay=%.2f %s%s",shortKey(entry.key),plan or 0,ok and"SUKSES"or"meleset",extra))
-end)
-return true
-end
-local function threatens(k,lead)
-local me=myRoot()
-if not me or not k.root.Parent then return false end
-local vel=Vector3.new(0,0,0)
-local tr=Track[k.char]
-if tr and os.clock()-tr.t<0.25 then
-vel=tr.vel
-else
-pcall(function()vel=k.root.AssemblyLinearVelocity end)
-end
-vel=Vector3.new(vel.X,0,vel.Z)
-if vel.Magnitude>70 then vel=vel.Unit*70 end
-local pos=k.root.Position+vel*(lead or 0)
-local to=me.Position-pos
-local dist=to.Magnitude
-if dist>CFG.parry.range then return false end
-if dist<0.01 or dist<=5 then return true end
-return k.root.CFrame.LookVector:Dot(to.Unit)>=CFG.parry.frontDot
-end
-local function watchKiller(k)
-local animator=k.hum:FindFirstChildOfClass("Animator")
-if not animator or Parry.watched[animator]then return end
-Parry.watched[animator]=true
-local seenTrack=setmetatable({},{__mode="k"})
-local function onTrack(track)
-if seenTrack[track]then return end
-seenTrack[track]=true
-if not alive()or not CFG.parry.enabled or not amSurvivor()then return end
-if track.Looped then return end
-if track.Priority.Value<CFG.parry.minPriority.Value then return end
-local key=(track.Animation and track.Animation.AnimationId)or track.Name
-local t0=os.clock()
-local me=myRoot()
-local entry={key=key,t0=t0,k=k}
-entry.near=me~=nil and k.root.Parent~=nil
-and(me.Position-k.root.Position).Magnitude<=CFG.parry.range*2.2
-if entry.near then
-local st=statOf(key)
-st.plays=st.plays+1
-Parry.animAt=t0
-end
-local rec=Parry.recent
-rec[#rec+1]=entry
-while#rec>8 or(rec[1]and t0-rec[1].t0>3)do table.remove(rec,1)end
+
 task.spawn(function()
-local d,hit,known=planDelay(key)
-local st=statOf(key)
-if known and st.plays>=CFG.parry.minPlays and st.hits/st.plays<CFG.parry.minChance then return end
-if(not known)and not CFG.parry.fireUnknown then return end
-if known and CFG.parry.skipHopeless and d<-CFG.parry.slack then
-Parry.hopeAt=os.clock()
-if os.clock()-parryHopeAt>2 then
-parryHopeAt=os.clock()
-log("PARRY",string.format("[%s] ga kekejar: kena %.0f ms, ping %.0f ms, lead %.0f ms (telat %.0f ms) -> ga dikirim",
-shortKey(key),hit*1000,(Net.rtt+Net.jitter)*1000,CFG.parry.arriveLead*1000,-d*1000))
-end
-return
-end
-if CFG.parry.autoEquip and entry.near and parryReady(t0)then
-local tool,equipped=findDagger()
-local hum=myHum()
-if tool and not equipped and hum then pcall(function()hum:EquipTool(tool)end)end
-end
-local jit=(math.random()*2-1)*CFG.parry.jitter
-local fireAt=t0+math.clamp(d,CFG.parry.minDelay,CFG.parry.maxDelay)+jit
-local untilT=fireAt+CFG.parry.pollWindow
-local sent,seen=false,false
-while alive()and CFG.parry.enabled and track.IsPlaying and os.clock()<untilT do
-local now=os.clock()
-if now>=fireAt-Net.frameDt*0.5 then
-local left=math.max(t0+hit-now,0)
-local lead=math.clamp(left+Net.rtt*0.5,CFG.parry.lead,0.45)
-if threatens(k,lead)then
-seen=true
-sent=parryNow(entry,d)
-break
-end
-end
-RunService.Heartbeat:Wait()
-end
-if not sent and not seen and os.clock()-parrySeenAt>2 then
-parrySeenAt=os.clock()
-log("PARRY","animasi serang kebaca tapi killer ga ngancam (jarak/arah)")
-end
+	local ids = {}
+	for id in pairs(builtinIds) do ids[#ids + 1] = id end
+	for id in pairs(KNOWN) do ids[#ids + 1] = id end
+	for _, id in ipairs(ids) do
+		if not running then return end
+		loadClip(id)
+		task.wait(0.1)
+	end
 end)
+
+local function bucketOf(dist)
+	if not dist then return "m" end
+	if dist < CFG.NEAR then return "n" end
+	if dist < CFG.MID then return "m" end
+	return "f"
 end
-keep(animator.AnimationPlayed:Connect(onTrack))
-task.spawn(function()
-while alive()and animator.Parent do
-if CFG.parry.enabled then
-local ok,tracks=pcall(animator.GetPlayingAnimationTracks,animator)
-if ok and tracks then
-for _,t in ipairs(tracks)do
-if not seenTrack[t]and t.IsPlaying and t.TimePosition<0.3 then pcall(onTrack,t)end
+
+-- return: detik dari awal animasi sampai impact, sumbernya
+-- dist = jarak killer -> lo pas animasi mulai (impact makin lama kalau makin jauh)
+local function hitTime(id, speed, dist)
+	if id == "hold" then
+		local hh = hits.hold
+		if hh and hh.med then return hh.med, "ukur" .. hh.n end
+		return CFG.HOLD_IMPACT, "tebak"
+	end
+	local b = bucketOf(dist)
+	local hb = hits[id .. b]
+	if hb and hb.med then return hb.med, "ukur" .. b .. hb.n end
+	local kb = KNOWN_B[id]
+	if kb then return kb[b], "seed" .. b end
+	local h = hits[id]
+	if h and h.med then return h.med, "ukur" .. h.n end
+	local c = clipInfo[id]
+	if c and c.impact then return c.impact / speed, "marker" end
+	if KNOWN[id] then return KNOWN[id], "dump" end
+	return CFG.DEFAULT_HIT, "tebak"
 end
+
+----------------------------------------------------------------
+-- ping (RTT)
+----------------------------------------------------------------
+local pingItem
+pcall(function() pingItem = Stats.Network.ServerStatsItem["Data Ping"] end)
+local rtt, rttReady, rttClock = 0.12, false, 0
+local function updateRtt()
+	local v
+	if pingItem then
+		local ok, r = pcall(function() return pingItem:GetValue() end)
+		if ok and type(r) == "number" and r > 0 then v = r / 1000 end
+	end
+	if not v then
+		local ok, r = pcall(function() return lp:GetNetworkPing() * 2 end)
+		if ok and type(r) == "number" then v = r end
+	end
+	if v then
+		v = math.clamp(v, 0, CFG.MAX_PING)
+		if rttReady then
+			rtt = rtt + (v - rtt) * 0.35
+		else
+			rtt, rttReady = v, true
+		end
+	end
 end
-end
-task.wait(((Gun.LD and Gun.LD.lvl)or 0)>=1 and 0.18 or 0.09)
-end
-end)
-end
-local function hookHealth()
-local hum=myHum()
-if not hum or Parry.hpHum==hum then return end
-Parry.hpHum=hum
-Parry.cdUntil=0
-local last=hum.Health
-keep(hum.HealthChanged:Connect(function(h)
-local drop=last-h
-last=h
-if drop<=0.5 or not alive()or not CFG.parry.learn then return end
-local now=os.clock()
-local meR,nearest=myRoot(),nil
-for i=#Parry.recent,1,-1 do
-local e=Parry.recent[i]
-local age=now-e.t0
-if age>0.9 then break end
-local kr=e.k and e.k.root
-local dd=(meR and kr and kr.Parent)and(meR.Position-kr.Position).Magnitude or nil
-if age>=0.04 and e.near and not e.landed and not e.hit and dd and dd<=CFG.parry.range*1.6+3 then
-if not nearest or dd<nearest then nearest=dd end
-e.hit=now
-local hs=Parry.hits[e.key]
-if not hs then
-hs={}
-Parry.hits[e.key]=hs
-end
-hs[#hs+1]=age
-if#hs>5 then table.remove(hs,1)end
-local st=statOf(e.key)
-st.hits=st.hits+1
-local d=planDelay(e.key)
-log("PARRY",string.format("[%s] kena damage %.0f ms setelah animasi mulai -> rencana delay %.0f ms (ping %.0f ms, fps %.0f)",
-shortKey(e.key),age*1000,d*1000,Net.rtt*1000,1/Net.frameDt))
-end
-end
-if nearest and CFG.ring.learnRange and nearest<=20 and nearest+1.5>CFG.parry.range then
-CFG.parry.range=math.clamp(nearest+1.5,8,22)
-log("RING",string.format("kena hit dari %.1f stud -> range %.1f",nearest,CFG.parry.range))
-end
-end))
-end
-task.spawn(function()
+pcall(updateRtt)
+
+----------------------------------------------------------------
+-- dagger: tool + ParryClient instance
+----------------------------------------------------------------
+local ParryClass
 pcall(function()
-local pd=RS:WaitForChild("Remotes",20):WaitForChild("Items",20):WaitForChild("Parrying Dagger",20)
-Parry.remote=pd:WaitForChild("parry",10)
-keep(pd:WaitForChild("parryResult",10).OnClientEvent:Connect(function(success,cooldown,permanent,chained)
-local cd=tonumber(cooldown)
-if success==true then Parry.nOk=(Parry.nOk or 0)+1
-elseif success==false then Parry.nMiss=(Parry.nMiss or 0)+1 end
-if Parry.preAt and os.clock()-Parry.preAt<1.5 and success~=nil then
-if success==true then Parry.preOk=(Parry.preOk or 0)+1 else Parry.preMiss=(Parry.preMiss or 0)+1 end
-Parry.preAt=nil
+	ParryClass = require(RS.Modules.Items.ParryingDagger.ParryClient)
+end)
+
+local function findTool()
+	local char = lp.Character
+	local pack = lp:FindFirstChildOfClass("Backpack")
+	for _, holder in ipairs({ char, pack }) do
+		if holder then
+			for _, t in ipairs(holder:GetChildren()) do
+				if t:IsA("Tool") and (t:FindFirstChild("parrying dagger") or t.Name:lower():find("parry", 1, true)) then
+					return t
+				end
+			end
+		end
+	end
+	return nil
 end
-if cd and cd>0 then Parry.cdUntil=os.clock()+cd end
-if permanent==true then Parry.cdUntil=os.clock()+30 end
-if chained==true then Parry.cdUntil=0 end
-log("PARRY","result success="..tostring(success).." cd="..tostring(cooldown)
-..(permanent and" permanent"or"")..(chained==true and" chained"or""))
+
+local cachedInst, lastScan = nil, 0
+
+local function instValid(i)
+	return i and i.tool and i.tool.Parent and i.character == lp.Character
+end
+
+local function scanInst()
+	if not getgc then return end
+	lastScan = os.clock()
+	local found
+	pcall(function()
+		for _, t in ipairs(getgc(true)) do
+			if type(t) == "table"
+				and rawget(t, "parryEvent") and rawget(t, "tool")
+				and (not ParryClass or getmetatable(t) == ParryClass)
+				and rawget(t, "player") == lp then
+				local tool = rawget(t, "tool")
+				if typeof(tool) == "Instance" and tool.Parent and rawget(t, "character") == lp.Character then
+					found = t
+					if tool.Parent == lp.Character then break end
+				end
+			end
+		end
+	end)
+	if found then cachedInst = found end
+end
+
+local function getInst()
+	if instValid(cachedInst) then return cachedInst end
+	cachedInst = nil
+	if os.clock() - lastScan > 1 then scanInst() end
+	return cachedInst
+end
+
+-- cari ParryClient di background supaya getgc nggak ngefreeze pas momen parry
+task.spawn(function()
+	while running do
+		task.wait(0.5)
+		if not running then break end
+		pcall(function()
+			if instValid(cachedInst) then return end
+			if not findTool() then return end
+			if os.clock() - lastScan < 3 then return end
+			scanInst()
+		end)
+	end
+end)
+
+-- alasan CanUse() false, ditiru dari ParryClient
+local function whyNot(inst)
+	local ok, why = pcall(function()
+		if not inst:_isEquipped() then return "dagger belum di-equip" end
+		if inst.isSilenced then return "silenced" end
+		if inst.isParryOnCooldown then return "cooldown" end
+		if inst.isParryResolving then return "nunggu jawaban server" end
+		if inst:_isBusy() then return "lagi busy/action" end
+		if inst:_isLowHealth() then return "HP di bawah 50% (parry diblok game)" end
+		return nil
+	end)
+	if ok then return why end
+	return nil
+end
+
+local RETRY = {
+	["dagger belum di-equip"] = true,
+	["nunggu jawaban server"] = true,
+	["lagi busy/action"] = true,
+}
+
+local function fireRaw()
+	local char, tool = lp.Character, findTool()
+	if not (char and tool and tool.Parent == char) then return false end
+	local items = RS:FindFirstChild("Remotes") and RS.Remotes:FindFirstChild("Items")
+	local folder = items and items:FindFirstChild("Parrying Dagger")
+	local ev = folder and folder:FindFirstChild("parry")
+	if not ev then return false end
+	ev:FireServer(char)
+	return true
+end
+
+-- snap badan ke arah killer (ParryClient baru muter 0.2s SETELAH FireServer)
+local function faceKiller(kHrp)
+	local hrp = myHrp()
+	if not (hrp and kHrp) then return nil end
+	local dir = flat(kHrp.Position - hrp.Position)
+	if dir.Magnitude < 0.5 then return nil end
+	local p = hrp.Position
+	hrp.CFrame = CFrame.lookAt(p, p + dir.Unit)
+	return dir.Unit
+end
+
+local function equipNow()
+	local char = lp.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum or hum.Health <= 0 then return false end
+	local tool = findTool()
+	if not tool then return false end
+	if tool.Parent == char then return true end
+	hum:EquipTool(tool)
+	return true
+end
+
+local cdUntil = 0 -- kapan cooldown parry selesai (dari parryResult)
+
+-- return: berhasil?, alasan kalau gagal
+local function doParry(kHrp)
+	local inst = getInst()
+	if inst then
+		local why = whyNot(inst)
+		if why then
+			if why == "dagger belum di-equip" and state.equip then pcall(equipNow) end
+			if why == "cooldown" then
+				local left = cdUntil - os.clock()
+				if left == math.huge then
+					why = "cooldown permanen (nunggu chain)"
+				elseif left > 0 then
+					why = string.format("cooldown (sisa ~%.1fs)", left)
+				end
+			end
+			return false, why
+		end
+		local cam = workspace.CurrentCamera
+		local saved = cam and cam.CFrame
+		if CFG.FACE_KILLER and kHrp then
+			local dirUnit = faceKiller(kHrp)
+			if dirUnit and cam then
+				local cp = cam.CFrame.Position
+				cam.CFrame = CFrame.lookAt(cp, cp + dirUnit)
+			end
+		end
+		task.spawn(inst.Parry, inst) -- Parry() yield sampai animasi selesai
+		if saved and cam then cam.CFrame = saved end
+		return true
+	end
+	if CFG.FACE_KILLER and kHrp then faceKiller(kHrp) end
+	if fireRaw() then return true end
+	return false, "ParryClient ga ketemu & dagger belum di-equip"
+end
+
+----------------------------------------------------------------
+-- attempt tracker: tiap serangan killer = 1 attempt, nyatet kenapa miss
+----------------------------------------------------------------
+local active, recent, pending = {}, {}, {}
+local attempts = {}
+local charAttempt = setmetatable({}, { __mode = "k" })
+local holds = setmetatable({}, { __mode = "k" }) -- char -> kapan lungehold mulai
+local ignored = setmetatable({}, { __mode = "k" })
+local lastSeen, lastFireA = nil, nil
+local lastParry, lastSuccess = 0, 0
+local lastAnim = nil
+
+local function newAttempt(kind, id, kname, char, dist, now)
+	local A = {
+		kind = kind, id = id, kname = kname or "?", char = char, t0 = now, dist = dist,
+		fired = false, done = false, expireAt = now + 3,
+	}
+	attempts[#attempts + 1] = A
+	if char then charAttempt[char] = A end
+	return A
+end
+
+-- Auto Lead
+local function setLead(v)
+	state.lead = math.floor(math.clamp(v, CFG.LEAD_MIN, CFG.LEAD_MAX) * 100 + 0.5) / 100
+	paintLead()
+end
+
+-- lead yang paling masuk akal dari catatan window (nil kalau datanya belum cukup)
+local function leadFromWindow()
+	local n = #win.ok
+	if n >= 3 then
+		local t = {}
+		for i = math.max(1, n - 4), n do t[#t + 1] = win.ok[i].gap end
+		return median(t)
+	end
+	local _, _, lmx, ln = statOf(win.late, "gap")
+	local emn, _, _, en = statOf(win.early, "gap")
+	if ln and en and lmx < emn then return (lmx + emn) / 2 end
+	return nil
+end
+
+-- tag: "late" (server gagal cd 0) atau "early" (server gagal cd > 0)
+local function adaptLeadVerdict(tag)
+	local m = leadFromWindow()
+	local nudge = tag == "late" and 0.01 or -0.01
+	if m then
+		setLead(m + nudge)
+	else
+		setLead(state.lead + (tag == "late" and 0.02 or -0.02))
+	end
+end
+
+local function pingMs(v)
+	return math.floor((v or rtt) * 1000 + 0.5)
+end
+
+local function lateInfo(A)
+	if A.limited and A.lateBy and A.lateBy > 0.01 then
+		return string.format(" | REAKSI MENTOK: harus nembak %.2fs SEBELUM animasi muncul (ping %dms, impact %.2fs)",
+			A.lateBy, pingMs(A.rtt0), A.ht or 0)
+	end
+	return ""
+end
+
+local function markFired(A, now, src, dist, dot)
+	A.fired = true
+	A.tFire = os.clock()
+	A.rtt = rtt
+	A.lead = state.lead
+	A.fdist, A.fdot = dist, dot
+	A.src = src
+	A.expireAt = math.max(A.expireAt, now + 1.4)
+	state.fired = state.fired + 1
+	lastParry = os.clock()
+	lastFireA = A
+end
+
+local function finishParry(A, now, how)
+	A.done = true
+	local dtFire = now - A.tFire
+	local gap = dtFire - A.rtt
+	local pred = A.seenImpact and (now - A.seenImpact) or nil
+	table.insert(win.ok, { gap = gap, pred = pred, kind = A.kind, kname = A.kname, rtt = A.rtt, lead = A.lead })
+	if #win.ok > 60 then table.remove(win.ok, 1) end
+	-- impact asli (dari animasi keliatan sampai kena) buat bucket jarak
+	if A.kind == "melee" and A.startClock then
+		addHit(tostring(A.id) .. bucketOf(A.dist), now - A.startClock)
+	end
+	saveWindow()
+	if state.auto then
+		local m = leadFromWindow()
+		if m then setLead(m) end
+	end
+	lastWinText = string.format("kena: parry nyampe ~%.2fs sebelum hit | tembak->kena %.2fs | model %s",
+		gap, dtFire, pred and string.format("%+.2fs", pred) or "-")
+	paintWindow()
+	setMiss(string.format("PARRY KENA (%s/%s)\nlead %.2f | ping %dms | gap %.2fs", A.kname, tostring(A.id), A.lead, pingMs(A.rtt), gap))
+	pushLog(string.format("KENA via %s | %s/%s d=%.0f | tembak->kena %.2fs, ping %dms => parry nyampe %.2fs sebelum hit | lead %.2f | impact %s %.2fs | prediksi %s",
+		how, A.kname, tostring(A.id), A.fdist or A.dist or 0, dtFire, pingMs(A.rtt), gap, A.lead,
+		tostring(A.src), A.ht or 0, pred and string.format("%+.2fs", pred) or "-"))
+end
+
+local function onParrySuccess(now, how)
+	if now - lastSuccess < 0.4 then return end
+	lastSuccess = now
+	state.landed = state.landed + 1
+	local A
+	for _, a in ipairs(attempts) do
+		if a.fired and not a.done and (not A or a.tFire > A.tFire) then A = a end
+	end
+	if A and now - A.tFire < 3 then
+		finishParry(A, now, how)
+	else
+		setMiss("PARRY KENA (manual / ga lewat auto)")
+		pushLog("KENA via " .. how .. " tanpa attempt auto (parry manual?)")
+	end
+	setStatus("PARRY KENA!")
+end
+
+-- jawaban server (ok=false) + waktu hit => parry nyampe kecepetan atau kebelakangan
+local function recordVerdict(A)
+	if A.verdictDone or not (A.res and A.hitAt and A.tFire) or A.res.a == true then return end
+	A.verdictDone = true
+	local gap = (A.hitAt - A.tFire) - A.rtt
+	local cd = tonumber(A.res.b) or 0
+	local tag = cd > 0 and "early" or "late"
+	table.insert(win[tag], { gap = gap, kind = A.kind, kname = A.kname, rtt = A.rtt, lead = A.lead })
+	if #win[tag] > 40 then table.remove(win[tag], 1) end
+	saveWindow()
+	lastWinText = string.format("terakhir gagal: %s gap %+.2fs (server cd=%s) d=%.0f",
+		tag == "early" and "KECEPETAN" or "TELAT", gap, tostring(A.res.b), A.dist or 0)
+	paintWindow()
+	pushLog(string.format("VERDICT %s | gap %+.2fs | server ok=false cd=%s | %s/%s d=%.0f lead %.2f ping %dms%s",
+		tag == "early" and "KECEPETAN" or "TELAT", gap, tostring(A.res.b), A.kname, tostring(A.id),
+		A.dist or 0, A.lead, pingMs(A.rtt), A.limited and " (reaksi mentok)" or ""))
+	-- telat tapi udah nembak secepat mungkin: lead ga bisa nolong
+	if state.auto and not (tag == "late" and A.limited) then adaptLeadVerdict(tag) end
+end
+
+local function finishHit(A, now)
+	A.done = true
+	A.hitAt = now
+	local short, long
+	local dsrc = A.kname .. "/" .. tostring(A.id)
+	if not A.fired then
+		local why = A.skip
+		if why and why:find("cooldown", 1, true) then
+			state.locked = state.locked + 1
+			short = "KENA, dagger lagi " .. why .. "\n(normal: abis parry kena dagger kekunci sampai kena hit, lalu cd 60s)"
+			long = string.format("%s [%s d=%.0f]", short:gsub("\n", " "), dsrc, A.dist or 0)
+		else
+			state.skipped = state.skipped + 1
+			if not why then
+				local base = A.startClock or A.t0
+				if A.seenImpact and now < A.seenImpact - 0.06 then
+					why = string.format("hit lebih cepat dari tebakan impact (tebak %.2fs, asli %.2fs)", A.seenImpact - base, now - base)
+				else
+					why = "jadwal tembak belum kejadian pas kena (deteksi telat)"
+				end
+			end
+			short = "MISS (ga ditembak): " .. why
+			long = string.format("%s%s [%s d=%.0f ping %dms]", short, lateInfo(A), dsrc, A.dist or 0, pingMs(A.rtt0))
+		end
+	else
+		state.missed = state.missed + 1
+		local gap = (now - A.tFire) - A.rtt
+		local resTxt = ""
+		if A.res then
+			resTxt = string.format(" | server: ok=%s cd=%s (+%.2fs)", tostring(A.res.a), tostring(A.res.b), A.res.t - A.tFire)
+		end
+		if gap < -0.02 then
+			short = string.format("MISS: TELAT %.2fs (parry nyampe server SESUDAH hit)", -gap)
+		else
+			short = string.format("MISS: parry nyampe %.2fs SEBELUM hit tapi tetap kena\n(tunggu jawaban server: cd 0 = telat, cd>0 = kecepetan)", gap)
+		end
+		long = string.format("%s | %s ping %dms lead %.2f jarak %s dot %s impact %s %.2fs%s%s",
+			short:gsub("\n", " "), dsrc, pingMs(A.rtt), A.lead,
+			A.fdist and string.format("%.0f", A.fdist) or "-",
+			A.fdot and string.format("%.2f", A.fdot) or "-",
+			tostring(A.src), A.ht or 0, resTxt, lateInfo(A))
+		if A.res then recordVerdict(A) end
+	end
+	setMiss(short)
+	pushLog(long)
+end
+
+local function finishNoHit(A, now)
+	if A.fired then
+		state.wasted = state.wasted + 1
+		local resTxt = ""
+		if A.res then
+			resTxt = string.format(" | server: ok=%s cd=%s (+%.2fs)", tostring(A.res.a), tostring(A.res.b), A.res.t - A.tFire)
+		end
+		local early = A.seenImpact and (A.seenImpact - A.tFire) or nil
+		local short = "SIA-SIA: ditembak, ga ada hit / parry ke kamu\n(killer meleset, ga nargetin kamu, atau kejauhan)"
+		setMiss(short)
+		pushLog(string.format("SIA-SIA %s/%s d=%.0f | ditembak %s sebelum prediksi impact | ping %dms lead %.2f%s",
+			A.kname, tostring(A.id), A.fdist or A.dist or 0,
+			early and string.format("%.2fs", early) or "-", pingMs(A.rtt), A.lead, resTxt))
+	elseif A.skip and (A.dist or 99) <= 25 and not A.skip:find("ngadep", 1, true) and not A.skip:find("killer jauh", 1, true) then
+		pushLog(string.format("lolos (ga kena, ga ditembak): %s | %s/%s d=%.0f", A.skip, A.kname, tostring(A.id), A.dist or 0))
+	end
+end
+
+local function matchAttempt(now)
+	local best, bestScore
+	for _, A in ipairs(attempts) do
+		if not A.done then
+			local si = A.seenImpact
+			local diff = si and (now - si) or 0
+			if (not si) or (diff > -0.6 and diff < 1.0) then
+				local score = math.abs(diff) + (A.dist or 0) * 0.005
+				if not bestScore or score < bestScore then best, bestScore = A, score end
+			end
+		end
+	end
+	return best
+end
+
+local function sweepAttempts(now)
+	for i = #attempts, 1, -1 do
+		local A = attempts[i]
+		if A.done then
+			table.remove(attempts, i)
+		elseif now > A.expireAt then
+			A.done = true
+			finishNoHit(A, now)
+			table.remove(attempts, i)
+		end
+	end
+end
+
+----------------------------------------------------------------
+-- nembak parry
+----------------------------------------------------------------
+-- return: "done" atau "retry", alasan
+local function tryParry(inf, A, kHrp, now)
+	local me = myHrp()
+	if not me then return "done", "ga ada karakter" end
+	local bs = selfState()
+	if bs then return "done", bs end
+	if os.clock() - lastParry < CFG.DEBOUNCE then
+		return "done", string.format("debounce (parry sebelumnya %.2fs lalu)", os.clock() - lastParry)
+	end
+
+	local to = flat(me.Position - kHrp.Position)
+	local dist = to.Magnitude
+	local range = inf.ranged and CFG.RANGE_RANGED or CFG.RANGE
+	if dist > range then
+		return "retry", string.format("killer jauh %.0f studs (batas %d)", dist, range)
+	end
+	local dot
+	if dist > 0.5 then
+		local facing = flat(kHrp.CFrame.LookVector)
+		if facing.Magnitude > 0.001 then
+			dot = facing.Unit:Dot(to.Unit)
+			if dot < CFG.FACING_DOT then
+				return "retry", string.format("killer ga ngadep lo (dot %.2f)", dot)
+			end
+		end
+	end
+
+	local ok, why = doParry(kHrp)
+	if ok then
+		markFired(A, now, A.src0 or "?", dist, dot)
+		setStatus(string.format("parry! %.2fs (%s) lead %.2f", A.ht or 0, tostring(A.src0), state.lead))
+		return "done"
+	end
+	if RETRY[why] then return "retry", why end
+	return "done", why
+end
+
+local function trySpear(inf, A, now)
+	local bs = selfState()
+	if bs then return "done", bs end
+	if os.clock() - lastParry < CFG.DEBOUNCE then
+		return "done", string.format("debounce (parry sebelumnya %.2fs lalu)", os.clock() - lastParry)
+	end
+	local kHrp = inf.char and inf.char:FindFirstChild("HumanoidRootPart")
+	local ok, why = doParry(kHrp)
+	if ok then
+		markFired(A, now, "spear", A.dist, nil)
+		setStatus(string.format("parry spear! tof %.2fs lead %.2f", A.tof or 0, state.lead))
+		return "done"
+	end
+	if RETRY[why] then return "retry", why end
+	return "done", why
+end
+
+local function processPending(now, dt)
+	for tr, p in pairs(pending) do
+		local inf, A = p.inf, p.A
+		local kHrp = inf.char and inf.char:FindFirstChild("HumanoidRootPart")
+		local alive = state.parry and (inf.spear or (kHrp and tr.IsPlaying))
+		if not alive then
+			pending[tr] = nil
+			if A and not A.fired and not A.skip then
+				A.skip = state.parry and "animasi berhenti sebelum sempat nembak" or "Auto Parry dimatiin"
+			end
+		else
+			local ht, src, impactAt, fireAt
+			if inf.spear then
+				impactAt = inf.impactAt
+				fireAt = impactAt - state.lead - rtt * 0.5
+				ht, src = impactAt - now, "spear"
+			else
+				ht, src = hitTime(inf.id, inf.speed, inf.dist0)
+				impactAt = inf.startClock + ht
+				fireAt = impactAt - state.lead - rtt
+				A.startClock = inf.startClock
+			end
+			A.ht, A.src0 = ht, src
+			A.seenImpact = inf.spear and (impactAt + rtt * 0.5) or impactAt
+			A.expireAt = math.max(A.expireAt, A.seenImpact + 1.2)
+			if not A.planned then
+				A.planned = true
+				A.rtt0 = rtt
+				A.limited = fireAt < A.t0 - 0.002
+				A.lateBy = math.max(0, A.t0 - fireAt)
+			end
+
+			if now + dt * 0.5 >= fireAt then
+				if now > impactAt + CFG.LATE_GRACE then
+					pending[tr] = nil
+					if not A.fired then
+						local why = p.why
+						local late = false
+						if not why then
+							why = "deteksi telat: parry ga sempat nyampe sebelum impact"
+							late = true
+						end
+						if inf.spear and A.age then
+							why = why .. string.format(" (umur paket %.2fs, tof %.2fs)", A.age, A.tof or 0)
+						end
+						A.skip = late and ("telat: " .. why) or why
+						setStatus("batal: " .. why)
+					end
+				else
+					local res, why
+					if inf.spear then
+						res, why = trySpear(inf, A, now)
+					else
+						res, why = tryParry(inf, A, kHrp, now)
+					end
+					if res == "done" then
+						pending[tr] = nil
+						if why then
+							A.skip = why
+							if not why:find("debounce", 1, true) then setStatus("diblok: " .. why) end
+						end
+					else
+						p.why = why
+					end
+				end
+			end
+		end
+	end
+end
+
+----------------------------------------------------------------
+-- deteksi serangan killer
+----------------------------------------------------------------
+local spearHooked = false
+
+local function isRangedKiller(kType)
+	return kType == "Veil"
+end
+
+local function scanKillers(now)
+	local current = {}
+	local me = myHrp()
+	local blocked = selfState()
+	if blocked then
+		if state.parry then setStatus("parry mati: " .. blocked) end
+		active = {}
+		return
+	end
+	for _, plr in ipairs(Players:GetPlayers()) do
+		local char = plr.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local animator = hum and hum:FindFirstChildOfClass("Animator")
+		if animator and isKiller(plr) then
+			local kHrp = char:FindFirstChild("HumanoidRootPart")
+			local dist = (kHrp and me) and (kHrp.Position - me.Position).Magnitude or math.huge
+			if dist <= CFG.DETECT_RANGE then
+				for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+					local known = active[track]
+					if known then
+						current[track] = known
+					elseif not ignored[track] then
+						local anim = track.Animation
+						local id = anim and tostring(anim.AnimationId):match("%d+") or "?"
+						if track.Looped and id ~= ID_LUNGEHOLD then
+							ignored[track] = true
+						else
+							local label = (anim and anim.Name ~= "" and anim.Name) or track.Name
+							local name = (track.Name .. " " .. (anim and anim.Name or "")):lower()
+							local speed = math.max(track.Speed, 0.05)
+							local kType = char:GetAttribute("MorphedKiller")
+							local kname = kType and tostring(kType) or "?"
+							local ranged = isRangedKiller(kname)
+							local inf = {
+								id = id, char = char, speed = speed, kname = kname, ranged = ranged, dist0 = dist,
+								matched = isAttackAnim(id, name),
+								startClock = now - track.TimePosition / speed,
+							}
+							current[track] = inf
+							seen[id] = (seen[id] or 0) + 1
+							loadClip(id)
+
+							if id == ID_PARRIED then
+								if dist <= 40 then onParrySuccess(now, "anim Parried") end
+							elseif id == ID_LUNGEHOLD then
+								holds[char] = inf.startClock
+								if state.parry and state.early and dist <= CFG.HOLD_RANGE then
+									inf.isHold, inf.matched, inf.id = true, true, "hold"
+									local A = newAttempt("hold", "hold", kname, char, dist, now)
+									pending[track] = { inf = inf, A = A }
+								end
+							else
+								if not NEVER[id] and dist <= 40 then lastSeen = { id = id } end
+								lastAnim = { id = id, matched = inf.matched, name = label, dist = dist, t = now }
+								if dist <= 60 then
+									local ht, src = hitTime(id, speed, dist)
+									local extra = ""
+									local h = hits[id]
+									if h and #h.list > 0 then
+										local parts = {}
+										for i = math.max(1, #h.list - 2), #h.list do
+											parts[#parts + 1] = string.format("%.2f", h.list[i])
+										end
+										extra = "\nukur: " .. table.concat(parts, " ")
+									else
+										local c = clipInfo[id]
+										if c and #c.markers > 0 then
+											extra = "\nmarker: " .. c.markers[1].name .. "@" .. string.format("%.2f", c.markers[1].time)
+										end
+									end
+									setLog(string.format("%s%s [%s]%s\nimpact %.2fs (%s) d=%.0f%s",
+										kType and ("(" .. kname .. ") ") or "", label, id,
+										inf.matched and " <ATTACK>" or "", ht, src, dist, extra))
+								end
+
+								if state.parry and inf.matched then
+									if ranged and spearHooked then
+										-- Veil: dijadwalin dari remote SpearState, bukan dari animasi
+									elseif dist <= CFG.MELEE_TRACK or ranged then
+										local prev = charAttempt[char]
+										local A
+										if prev and not prev.done and prev.kind == "hold" and now - prev.t0 < 2 then
+											A = prev
+											A.kind, A.id = "melee", id
+											if not A.fired then
+												for tr2, p2 in pairs(pending) do
+													if p2.A == A then pending[tr2] = nil end
+												end
+											end
+										else
+											A = newAttempt("melee", id, kname, char, dist, now)
+										end
+										if A.fired then
+											local ht = hitTime(id, speed, dist)
+											A.startClock = inf.startClock
+											A.seenImpact = inf.startClock + ht
+										else
+											pending[track] = { inf = inf, A = A }
+										end
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	for tr, inf in pairs(active) do
+		if not current[tr] then
+			inf.endClock = now
+			recent[tr] = inf
+		end
+	end
+	for tr, inf in pairs(recent) do
+		if now - (inf.endClock or now) > 0.6 then recent[tr] = nil end
+	end
+	active = current
+end
+
+-- HP survivor turun: cari animasi killer yang bikin itu, ukur offset impact-nya
+local function onDamage(plr, hrp, now)
+	local best, bestScore, bestOff
+	for _, set in ipairs({ active, recent }) do
+		for _, inf in pairs(set) do
+			if inf.id ~= "?" and not NEVER[inf.id] and not inf.isHold and inf.char and inf.char.Parent then
+				local k = inf.char:FindFirstChild("HumanoidRootPart")
+				if k then
+					local d = (k.Position - hrp.Position).Magnitude
+					local off = now - inf.startClock
+					if d <= CFG.HIT_RADIUS and off > 0.04 and off < 1.6 then
+						local score = (inf.matched and -1000 or 0) + off + d * 0.05
+						if not bestScore or score < bestScore then
+							best, bestScore, bestOff = inf, score, off
+						end
+					end
+				end
+			end
+		end
+	end
+
+	if best and not best.isHold then
+		if best.matched then
+			if not best.ranged then
+				addHit(best.id, bestOff)
+				if plr == lp and best.dist0 then
+					addHit(best.id .. bucketOf(best.dist0), bestOff)
+				end
+				local hs = best.char and holds[best.char]
+				if hs and now - hs > 0.15 and now - hs < 1.8 then
+					addHit("hold", now - hs)
+				end
+				setStatus(string.format("kena: impact diukur %.2fs (n=%d)%s",
+					bestOff, hits[best.id].n, plr == lp and "" or " [survivor lain]"))
+			end
+		else
+			hitCount[best.id] = (hitCount[best.id] or 0) + 1
+			local ratio = hitCount[best.id] / math.max(seen[best.id] or 1, 1)
+			if hitCount[best.id] >= CFG.LEARN_HITS and ratio >= CFG.LEARN_RATIO then
+				attackIds[best.id] = true
+				saveAttackIds()
+				addHit(best.id, bestOff)
+				setStatus("belajar: " .. best.id .. " = serangan")
+			end
+		end
+	end
+
+	if plr == lp then
+		local A = matchAttempt(now)
+		if A then
+			finishHit(A, now)
+		else
+			state.unattrib = state.unattrib + 1
+			local la = lastAnim
+			local info
+			if la and now - la.t < 3 then
+				info = string.format("anim killer terakhir %s [%s] d=%.0f %s", tostring(la.name), la.id, la.dist,
+					la.matched and "(dikenal serangan, tapi ga dijadwalin: jauh / bukan target)" or "(BELUM dikenal sbg serangan -> tekan Tandai)")
+			else
+				info = "ga ada animasi killer kedeteksi (serangan dari luar jangkauan deteksi / sumber lain)"
+			end
+			setMiss("MISS: HP turun tanpa serangan terdeteksi\n" .. info)
+			pushLog("MISS tak terlacak: " .. info)
+		end
+	end
+end
+
+local lastHp = setmetatable({}, { __mode = "k" })
+local function observeHits(now)
+	for _, plr in ipairs(Players:GetPlayers()) do
+		local char = plr.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if hum and hrp and not isKiller(plr) then
+			local prev = lastHp[hum]
+			lastHp[hum] = hum.Health
+			if prev and hum.Health < prev - 0.5 then
+				onDamage(plr, hrp, now)
+			end
+		end
+	end
+end
+
+----------------------------------------------------------------
+-- Veil: tombak = projectile, dibaca dari remote SpearState
+----------------------------------------------------------------
+local function spearPos(origin, vel, t)
+	return origin + vel * t + SPEAR_G * (0.5 * t * t)
+end
+
+local function spearBlocked(origin, vel, tEnd)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local ex = {}
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr.Character then ex[#ex + 1] = plr.Character end
+	end
+	params.FilterDescendantsInstances = ex
+	local prev = spearPos(origin, vel, 0)
+	local t = 0.05
+	while t <= tEnd + 0.05 do
+		local pos = spearPos(origin, vel, math.min(t, tEnd))
+		local r = workspace:Raycast(prev, pos - prev, params)
+		if r and r.Instance and r.Instance.CanCollide and r.Instance.Transparency < 0.05 then
+			return r.Instance
+		end
+		prev = pos
+		t = t + 0.05
+	end
+	return nil
+end
+
+local function onSpearState(kind, data)
+	if not running or kind ~= "launch" or type(data) ~= "table" then return end
+	local src = data.Source
+	if src == lp.Character then return end
+	if not state.parry then return end
+	if selfState() then return end
+	local me = myHrp()
+	local origin, dir = data.Origin, data.Direction
+	if not me or typeof(origin) ~= "Vector3" or typeof(dir) ~= "Vector3" then return end
+
+	local speed = tonumber(data.Speed) or 165
+	local vel = dir * speed
+	local serverNow = workspace:GetServerTimeNow()
+	local launch = tonumber(data.LaunchTime) or serverNow
+	local age = serverNow - launch
+	local target = me.Position
+
+	local bestT, bestD = 0, math.huge
+	local t = 0
+	while t <= 4 do
+		local d = (spearPos(origin, vel, t) - target).Magnitude
+		if d < bestD then bestD, bestT = d, t end
+		t = t + CFG.SPEAR_STEP
+	end
+
+	if bestD > CFG.SPEAR_RADIUS then
+		setStatus(string.format("spear lewat %.0f studs dari kamu, abaikan", bestD))
+		return
+	end
+	if CFG.SPEAR_WALL then
+		local okW, blocker = pcall(spearBlocked, origin, vel, bestT)
+		if okW and blocker then
+			setStatus("spear ketutup " .. tostring(blocker.Name) .. ", abaikan")
+			return
+		end
+	end
+
+	local now = os.clock()
+	local srcHrp = typeof(src) == "Instance" and src:FindFirstChild("HumanoidRootPart")
+	local dist = (srcHrp and me) and (srcHrp.Position - me.Position).Magnitude or (origin - target).Magnitude
+	local kname = (typeof(src) == "Instance" and src:GetAttribute("MorphedKiller")) or "Veil"
+	local A = newAttempt("spear", "spear", tostring(kname), typeof(src) == "Instance" and src or nil, dist, now)
+	A.tof, A.age, A.spearD = bestT, age, bestD
+
+	local impactAt = now + ((launch + bestT) - serverNow)
+	local inf = { spear = true, id = "spear", char = typeof(src) == "Instance" and src or nil, impactAt = impactAt, kname = tostring(kname) }
+	pending[inf] = { inf = inf, A = A }
+	setLog(string.format("(%s) SPEAR d=%.0f\ntof %.2fs | lewat %.1f studs\numur paket %.2fs", tostring(kname), dist, bestT, bestD, age))
+end
+
+----------------------------------------------------------------
+-- loop utama
+----------------------------------------------------------------
+local function equipStep()
+	local _, d = nearestKillerHrp()
+	if d and d <= CFG.EQUIP_RANGE then
+		equipNow()
+	end
+end
+
+local lastErr = ""
+local function runStage(name, fn, ...)
+	local ok, err = pcall(fn, ...)
+	if not ok then
+		err = tostring(err)
+		if err ~= lastErr then
+			lastErr = err
+			setStatus("err " .. name .. ": " .. err:sub(1, 70))
+			pushLog("ERR " .. name .. ": " .. err:sub(1, 160))
+		end
+	end
+end
+
+local startChar = lp.Character
+local lastLands = startChar and startChar:GetAttribute("ParryLands") or 0
+local equipClock, resolveSince = 0, nil
+
+local function checkLands(now)
+	local char = lp.Character
+	local lands = char and char:GetAttribute("ParryLands") or 0
+	if lands > lastLands then
+		onParrySuccess(now, "ParryLands")
+	end
+	lastLands = lands
+end
+
+table.insert(conns, RunService.Heartbeat:Connect(function(dt)
+	local now = os.clock()
+	if now - rttClock > 0.25 then
+		rttClock = now
+		pcall(updateRtt)
+	end
+
+	runStage("scan", scanKillers, now)
+	runStage("parry", processPending, now, dt)
+	runStage("hp", observeHits, now)
+	runStage("lands", checkLands, now)
+	runStage("sweep", sweepAttempts, now)
+
+	-- isParryResolving nyangkut kalau server ga pernah bales parryResult
+	local inst = instValid(cachedInst) and cachedInst or nil
+	if inst and inst.isParryResolving then
+		resolveSince = resolveSince or now
+		if now - resolveSince > CFG.STUCK_AFTER then
+			inst.isParryResolving = false
+			pcall(function() inst:_refreshVisual() end)
+			resolveSince = nil
+			setStatus("resolving nyangkut, dibersihin")
+			pushLog("isParryResolving nyangkut >" .. CFG.STUCK_AFTER .. "s (server ga bales parryResult), dibersihin")
+		end
+	else
+		resolveSince = nil
+	end
+
+	if state.equip and now - equipClock > 0.3 then
+		equipClock = now
+		runStage("equip", equipStep)
+	end
+
+	if statLbl then
+		statLbl.Text = string.format("fired %d | kena %d | miss %d | kunci %d | skip %d | sia2 %d | %dms",
+			state.fired, state.landed, state.missed, state.locked, state.skipped, state.wasted, pingMs(rtt))
+	end
+	flushLog(false)
 end))
+
+-- jawaban server buat parry kita
+task.spawn(function()
+	local remotes = RS:WaitForChild("Remotes", 10)
+	local items = remotes and remotes:WaitForChild("Items", 10)
+	local folder = items and items:WaitForChild("Parrying Dagger", 10)
+	local pr = folder and folder:WaitForChild("parryResult", 10)
+	if pr and running then
+		table.insert(conns, pr.OnClientEvent:Connect(function(a, b, c)
+			local now = os.clock()
+			local cd = tonumber(b)
+			if c == true then
+				cdUntil = math.huge
+			elseif cd and cd > 0 then
+				cdUntil = now + cd
+			end
+			local A = lastFireA
+			local dtRes
+			if A and A.tFire and now - A.tFire < 4 then
+				A.res = { a = a, b = b, c = c, t = now }
+				dtRes = now - A.tFire
+				if A.hitAt then recordVerdict(A) end
+			end
+			setStatus(string.format("server: ok=%s cd=%s perm=%s", tostring(a), tostring(b), tostring(c)))
+			pushLog(string.format("parryResult ok=%s cd=%s perm=%s %s", tostring(a), tostring(b), tostring(c),
+				dtRes and string.format("(+%.2fs setelah tembak, ping %dms)", dtRes, pingMs(A.rtt)) or "(tanpa tembak auto: parry manual, atau kunci -> cooldown abis kena hit)"))
+		end))
+	end
 end)
-while alive()do
-pcall(hookHealth)
-pcall(pgPrewarm)
-if CFG.parry.enabled then
-for _,k in ipairs(killers())do watchKiller(k)end
-end
-task.wait(0.25)
-end
+
+-- lemparan tombak Veil (Origin, Direction, Speed, LaunchTime)
+task.spawn(function()
+	local remotes = RS:WaitForChild("Remotes", 10)
+	local killers = remotes and remotes:WaitForChild("Killers", 10)
+	local veil = killers and killers:WaitForChild("Veil", 10)
+	local sp = veil and veil:WaitForChild("SpearState", 10)
+	if sp and running then
+		spearHooked = true
+		table.insert(conns, sp.OnClientEvent:Connect(function(kind, data)
+			local ok, err = pcall(onSpearState, kind, data)
+			if not ok then pushLog("ERR spear: " .. tostring(err):sub(1, 160)) end
+		end))
+	else
+		pushLog("SpearState ga ketemu, Veil pakai fallback animasi")
+	end
 end)
------------------------------------------------------------------ PARRY ANTISIPASI (v18)
--- animasi serang baru nyampe ke client setelah ~ping/2, dan damage-nya nyusul cuma ~93 ms kemudian.
--- kalau ping > waktu animasi->kena, parry reaksi MUSTAHIL ngejar (nyampe server pas udah kena) -> itu yang
--- dulu dilog "ga kekejar". Solusi: parry dikirim DULUAN waktu killer udah nempel, ngadep, dan ngedeketin,
--- jadi jendela parry udah kebuka pas serangan mendarat. Cuma aktif kalau baru-baru ini ada "ga kekejar".
+
+----------------------------------------------------------------
+-- UI dipindah ke hub VDCopyCat (tab Survivor). Label di sini cuma penampung teks buat hub.
+----------------------------------------------------------------
+statusLbl = { Text = "status: -" }
+logLbl    = { Text = "anim killer: -" }
+missLbl   = { Text = "alasan miss: -" }
+winLbl    = { Text = "" }
+statLbl   = { Text = "" }
+leadLbl   = { Text = "" }
+paintLead()
+paintWindow()
+
+local function actMark()
+	if not lastSeen or lastSeen.id == "?" then
+		setStatus("belum ada anim killer")
+		return "belum ada anim killer"
+	end
+	local id = lastSeen.id
+	local msg
+	if attackIds[id] then
+		attackIds[id] = nil
+		msg = "hapus tanda: " .. id
+	else
+		attackIds[id] = true
+		msg = "ditandai attack: " .. id
+	end
+	setStatus(msg)
+	saveAttackIds()
+	return msg
+end
+
+local function actTest()
+	local kHrp = nearestKillerHrp()
+	local ok, why = doParry(kHrp)
+	local msg
+	if ok then
+		lastParry = os.clock()
+		msg = "test: parry ditembak"
+	else
+		msg = "test gagal: " .. tostring(why)
+	end
+	setStatus(msg)
+	return msg
+end
+
+local function actCopy()
+	local from = math.max(1, #logLines - 60)
+	local out = {}
+	for i = from, #logLines do out[#out + 1] = logLines[i] end
+	out[#out + 1] = windowText()
+	out[#out + 1] = string.format("fired %d kena %d miss %d kunci %d skip %d sia2 %d tak-terlacak %d ping %dms lead %.2f",
+		state.fired, state.landed, state.missed, state.locked, state.skipped, state.wasted, state.unattrib, pingMs(rtt), state.lead)
+	local txt = table.concat(out, "\n")
+	flushLog(true)
+	local msg
+	if setclipboard then
+		pcall(setclipboard, txt)
+		msg = "log parry disalin (" .. #out .. " baris)"
+	else
+		msg = "setclipboard ga ada, log ada di " .. CFG.LOG_FILE
+	end
+	setStatus(msg)
+	return msg
+end
+
+local function actReset()
+	state.fired, state.landed, state.missed = 0, 0, 0
+	state.skipped, state.wasted, state.unattrib, state.locked = 0, 0, 0, 0
+	setStatus("hitungan direset (catatan window tetap)")
+	return "hitungan parry direset"
+end
+
+----------------------------------------------------------------
+-- cleanup kalau script dijalankan ulang
+----------------------------------------------------------------
+genv.__DV_PARRY_CLEANUP = function()
+	running = false
+	flushLog(true)
+	for _, c in ipairs(conns) do
+		pcall(function() c:Disconnect() end)
+	end
+end
+
+----------------------------------------------------------------
+-- penghubung ke VDCopyCat (hub, dodge, ring, ringkasan)
+----------------------------------------------------------------
+local function dvReady()
+	if os.clock() - lastParry < CFG.DEBOUNCE then return false end
+	local inst = instValid(cachedInst) and cachedInst or nil
+	if inst then
+		local ok, bad = pcall(function()
+			return inst.isSilenced or inst.isParryOnCooldown or inst.isParryResolving
+				or inst:_isBusy() or inst:_isLowHealth()
+		end)
+		return not (ok and bad)
+	end
+	if os.clock() < cdUntil then return false end
+	local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+	return hum ~= nil and hum.Health > 0 and hum.Health >= hum.MaxHealth * 0.5
+end
+
+local function dvSummary()
+	local from = math.max(1, #logLines - 40)
+	local out = {}
+	for i = from, #logLines do out[#out + 1] = logLines[i] end
+	out[#out + 1] = windowText()
+	out[#out + 1] = string.format("DV parry v6: fired %d kena %d miss %d kunci %d skip %d sia2 %d tak-terlacak %d | ping %dms lead %.2f | autoLead %s early %s equip %s",
+		state.fired, state.landed, state.missed, state.locked, state.skipped, state.wasted, state.unattrib,
+		pingMs(rtt), state.lead, tostring(state.auto), tostring(state.early), tostring(state.equip))
+	return table.concat(out, "
+")
+end
+
+Parry.reach = CFG.RANGE
+Parry.dv = {
+	state = state,
+	labels = { status = statusLbl, log = logLbl, miss = missLbl, window = winLbl, stat = statLbl, lead = leadLbl },
+	getLast = function() return lastParry end,
+	ready = dvReady,
+	summary = dvSummary,
+	act = { mark = actMark, test = actTest, copy = actCopy, reset = actReset },
+}
+end)(CFG, Parry)
+
 function Parry.approach(k,lead)
 local me=myRoot()
 if not(me and k.root and k.root.Parent)then return nil end
@@ -1619,45 +2696,6 @@ if not CFG.parry.enabled then return false end
 if not findDagger()then return false end
 local okR,rd=pcall(parryReady,os.clock())
 return okR and rd==true
-end
-do
-local PP={since=nil,k=nil}
-keep(RunService.Heartbeat:Connect(function()
-if not(alive()and CFG.parry.enabled and CFG.parry.predict and amSurvivor())then PP.since=nil return end
-local now=os.clock()
-if now-(PP.gate or 0)<0.025 then return end
-PP.gate=now
-if now-(Parry.hopeAt or-1e9)>CFG.parry.preMemory then PP.since=nil return end
-if now-(Parry.preFireAt or-1e9)<CFG.parry.preGap then return end
-if now-(Parry.animAt or-1e9)<0.5 then PP.since=nil return end
-if not CFG.dodge.onlyCooldown and CFG.dodge.enabled and CFG.dodge.predict then PP.since=nil return end
-local me,hum=myRoot(),myHum()
-if not(me and hum and hum.Health>0)then PP.since=nil return end
-local lead=math.clamp(Net.rtt*0.5+0.08,0.08,0.4)
-local best,bestD
-for _,k in ipairs(killers())do
-local ch=k.char
-if not(ch:GetAttribute("IsCarrying")or ch:GetAttribute("IsStunned"))then
-local dist,facing,closing=Parry.approach(k,lead)
-if dist and dist<=CFG.parry.preRange and facing>=CFG.parry.preDot and(closing>=CFG.parry.preClose or dist<=5)then
-if not bestD or dist<bestD then best,bestD=k,dist end
-end
-end
-end
-if not best then PP.since=nil return end
-if PP.k~=best or not PP.since then PP.k,PP.since=best,now return end
-if now-PP.since<CFG.parry.preHold then return end
-if not parryReady(now)then return end
-Parry.preFireAt=now
-PP.since=nil
-local entry={key="antisipasi",t0=now,k=best,near=true,pre=true,dist=bestD}
-task.spawn(function()
-if parryNow(entry,0)then
-Parry.preN=(Parry.preN or 0)+1
-Parry.preAt=os.clock()
-end
-end)
-end))
 end
 ----------------------------------------------------------------- AUTO DODGE (survivor) v18
 -- perbaikan v18:
@@ -6584,7 +7622,6 @@ for k=1,#Gun.HYP_L do ll[k]=num(hy.ll[k],-60,60)or 0 end
 Gun.hyp={ll=ll,n=math.floor(num(hy.n,0,80)or 0),delta=num(hy.d,-0.5,0.35)or 0}
 end
 end
-CFG.parry.range=num(d.range,8,22)or CFG.parry.range
 if type(d.veil)=="table"then pcall(Veil.load,d.veil,staleLearn)end
 if type(d.tune)=="table"then
 for k,v in pairs(d.tune)do
@@ -6593,7 +7630,7 @@ if type(k)=="string"and x then Skill.tuneDelta[k]=x end
 end
 end
 log("BELAJAR",string.format("dimuat: %d animasi parry | lead %+.0f ms | originLag %.0f ms | range %.1f",
-nHit,Gun.leadAdj*1000,(CFG.gun.originLag or 0)*1000,CFG.parry.range))
+nHit,Gun.leadAdj*1000,(CFG.gun.originLag or 0)*1000,Parry.reach))
 end
 function Skill.saveLearn()
 if not writefile then return false end
@@ -6605,7 +7642,7 @@ for k,v in pairs(Parry.shift)do
 if type(k)=="string"then shift[k]=v end
 end
 local data={
-v=13,hits=hits,shift=shift,range=CFG.parry.range,tune=Skill.tuneDelta,
+v=13,hits=hits,shift=shift,range=Parry.reach,tune=Skill.tuneDelta,
 veil=Veil.save(),
 gun={leadAdj=Gun.leadAdj,biasR=Gun.biasR,biasU=Gun.biasU,originLag=CFG.gun.originLag,travelK=Gun.travelK,hy=Gun.hyp and{n=Gun.hyp.n,d=Gun.hyp.delta,ll=Gun.hyp.ll}or nil},
 }
@@ -6623,7 +7660,7 @@ for k,v in pairs(Parry.hits)do
 if type(k)=="string"and type(v)=="table"and#v>0 then hits[k]=v end
 end
 local data={
-v=1,hits=hits,range=CFG.parry.range,
+v=1,hits=hits,range=Parry.reach,
 veil={speed=Veil.calibSpeed,g=Veil.calibG,cd=Veil.cdLearn},
 }
 local js=HttpService:JSONEncode(data)
@@ -6663,10 +7700,6 @@ n=n+1
 end
 end
 end
-end
-if CFG.parry.range==12 then
-local r=num(d.range,8,22)
-if r then CFG.parry.range=r end
 end
 if type(d.veil)=="table"and Veil.calibSpeed==nil then pcall(Veil.load,d.veil,true)end
 if n>0 then log("BELAJAR",string.format("seed bawaan dimuat: %d animasi parry (belum ada di data kamu)",n))end
@@ -7471,14 +8504,14 @@ if textOk then
 if mode=="mini"then
 text=mini
 if distTxt and(isPlayer or kind=="gen"or kind=="exit")then
-text=(text~=""and(text.." · ")or"")..distTxt
+text=(text~=""and(text.." Â· ")or"")..distTxt
 end
 else
 text=title
 local sp={}
 if distTxt then sp[#sp+1]=distTxt end
 if sub then sp[#sp+1]="HP "..sub end
-subTxt=table.concat(sp," · ")
+subTxt=table.concat(sp," Â· ")
 if text==""then text,subTxt=subTxt,""end
 end
 end
@@ -7625,7 +8658,7 @@ local from=(me and me.Position)or(cam and cam.CFrame.Position)
 if not from then return end
 local lockedChar=Gun.lockTarget and Gun.lockTarget.Parent
 local vChar=Veil.targetChar
-local parryRange=CFG.parry.range
+local parryRange=Parry.reach
 local look,camPos,cosV
 if cam and C.cullView then
 look,camPos=cam.CFrame.LookVector,cam.CFrame.Position
@@ -7923,7 +8956,7 @@ local now=os.clock()
 local sm=(C.smoothCol~=false)and(1-math.exp(-math.clamp(dtt,0,0.1)*11))or 1
 if R.lastHum~=hum then R.lastHum,R.lastHp=hum,hum.Health end
 R.lastHp=hum.Health
-local range=CFG.parry.range
+local range=Parry.reach
 local drop=(hum.HipHeight>0 and hum.HipHeight or 2)+me.Size.Y/2-0.08
 local onTop=C.onTop==true
 local ang=math.rad(C.coneDeg)
@@ -8484,23 +9517,542 @@ end
 pcall(destroyBtn)
 end)
 end
+;(function(HUB, Parry)
+--[[
+	DV_AutoFastVault (versi hub, tanpa UI sendiri)
+	Executor : Delta (client-side only)
+	UI       : kontrol ada di tab hub (section "Vault (DV_AutoFastVault)")
+
+	Cara kerja:
+	- Fast Vault : SurvivorVault.evaluate() di-patch supaya selalu return true
+	               -> tier vault selalu "fast", apapun kondisinya. OFF = fungsi asli dikembalikan.
+	- Auto Vault : tiap frame cari VaultPoint terdekat yang searah gerakan,
+	               lalu nembak Vaultbindable persis kayak SurvivorActions.startVault.
+]]
+
+local Players           = game:GetService("Players")
+local RS                = game:GetService("ReplicatedStorage")
+local RunService        = game:GetService("RunService")
+local CollectionService = game:GetService("CollectionService")
+local HttpService       = game:GetService("HttpService")
+
+local lp   = Players.LocalPlayer
+local genv = (getgenv and getgenv()) or _G
+
+-- matiin instance lama kalau script dieksekusi ulang
+if genv.__DV_VAULT_CLEANUP then
+	pcall(genv.__DV_VAULT_CLEANUP)
+end
+
+-- jarak dan jeda dibaca dari slider hub (default: 5 stud, 0.6 dtk)
+local CFG = setmetatable({ FACING_DOT = 0.7071 }, {
+	__index = function(_, k)
+		if k == "AUTO_RANGE" then return HUB.vault.reach end
+		if k == "AUTO_COOLDOWN" then return HUB.vault.cooldown end
+		return nil
+	end,
+})
+
+-- toggle auto/fast dibaca langsung dari config hub (vault.enabled / vault.fast)
+local VMAP = { auto = "enabled", fast = "fast" }
+local state = setmetatable({}, {
+	__index = function(_, k)
+		local m = VMAP[k]
+		if m then return HUB.vault[m] end
+		return nil
+	end,
+	__newindex = function(_, k, val)
+		local m = VMAP[k]
+		if m then HUB.vault[m] = val end
+	end,
+})
+local conns = {}
+
+----------------------------------------------------------------
+-- FAST VAULT
+----------------------------------------------------------------
+local Vault, origEvaluate
+do
+	local ok, mod = pcall(function()
+		return require(RS.Modules.Survivors.SurvivorVault)
+	end)
+	if ok and type(mod) == "table" and type(mod.evaluate) == "function" then
+		Vault, origEvaluate = mod, mod.evaluate
+	end
+end
+
+local function setFast(on)
+	if not Vault then return false end
+	if on then
+		Vault.evaluate = function()
+			return true, "ready", Vault.DISTANCE
+		end
+	else
+		Vault.evaluate = origEvaluate
+	end
+	return true
+end
+
+----------------------------------------------------------------
+-- AUTO VAULT
+----------------------------------------------------------------
+local Remotes       = RS:WaitForChild("Remotes", 10)
+local Window        = Remotes and Remotes:WaitForChild("Window", 10)
+local VaultBindable = Window and Window:WaitForChild("Vaultbindable", 10)
+
+local lastAuto = 0
+
+local function flat(v)
+	return Vector3.new(v.X, 0, v.Z)
+end
+
+local function autoStep()
+	if not VaultBindable then return end
+	if os.clock() - lastAuto < CFG.AUTO_COOLDOWN then return end
+
+	local char = lp.Character
+	if not char then return end
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local ms  = char:FindFirstChild("CheckInterractable") -- cuma ada di survivor
+	if not (hrp and hum and ms) or hum.Health <= 0 then return end
+
+	if ms:GetAttribute("isVaulting")
+		or char:GetAttribute("Trapped")
+		or char:GetAttribute("Rooted")
+		or CollectionService:HasTag(hrp, "doing action") then
+		return
+	end
+	if hum.MoveDirection.Magnitude < 0.05 then return end
+
+	local look = flat(hrp.CFrame.LookVector)
+	if look.Magnitude < 0.001 then return end
+	look = look.Unit
+
+	local best, bestDist = nil, CFG.AUTO_RANGE
+	for _, p in ipairs(CollectionService:GetTagged("VaultPoint")) do
+		if p:IsA("BasePart")
+			and not p:IsDescendantOf(char)
+			and not (p.Parent and CollectionService:HasTag(p.Parent, "Blocked")) then
+
+			local to = flat(p.Position - hrp.Position)
+			local d = (p.Position - hrp.Position).Magnitude
+			local axis = flat(p.CFrame.LookVector)
+
+			if d <= bestDist
+				and to.Magnitude > 0.001 and to.Unit:Dot(look) > 0.3
+				and axis.Magnitude > 0.001 and look:Dot(axis.Unit) >= CFG.FACING_DOT then
+				best, bestDist = p, d
+			end
+		end
+	end
+	if not best then return end
+
+	lastAuto = os.clock()
+	local id = HttpService:GenerateGUID(false)
+	ms:SetAttribute("isVaulting", true)
+	ms:SetAttribute("VaultRequestId", id)
+	VaultBindable:Fire(best, true, id)
+
+	-- pengaman: kalau flag nyangkut, lepas setelah 3 detik
+	task.delay(3, function()
+		if ms.Parent and ms:GetAttribute("VaultRequestId") == id then
+			ms:SetAttribute("isVaulting", false)
+		end
+	end)
+end
+
+table.insert(conns, RunService.Heartbeat:Connect(function()
+	if state.auto then
+		pcall(autoStep)
+	end
+end))
+
+----------------------------------------------------------------
+-- sinkron toggle Fast Vault dari hub (vault.fast) ke patch evaluate
+----------------------------------------------------------------
+local fastApplied, fastErr, fastTry = false, false, 0
+
+local function syncFast()
+	local want = state.fast == true
+	if want == fastApplied and not (want and fastErr) then return end
+	if want and not Vault then
+		-- modul SurvivorVault belum ke-load: coba lagi tiap 2 detik
+		if os.clock() - fastTry < 2 then return end
+		fastTry = os.clock()
+		local ok, mod = pcall(function()
+			return require(RS.Modules.Survivors.SurvivorVault)
+		end)
+		if ok and type(mod) == "table" and type(mod.evaluate) == "function" then
+			Vault, origEvaluate = mod, mod.evaluate
+		end
+	end
+	if setFast(want) == false then
+		fastErr = true
+	else
+		fastErr, fastApplied = false, want
+	end
+end
+
+table.insert(conns, RunService.Heartbeat:Connect(function()
+	pcall(syncFast)
+end))
+
+----------------------------------------------------------------
+-- CLEANUP (dipanggil kalau script dijalankan ulang / unload)
+----------------------------------------------------------------
+genv.__DV_VAULT_CLEANUP = function()
+	setFast(false)
+	for _, c in ipairs(conns) do
+		pcall(function() c:Disconnect() end)
+	end
+end
+
+-- status buat chip di hub: teks, warna ("on" / "err" / "mute")
+Parry.dvVault = {
+	state = state,
+	autoText = function()
+		if not state.auto then return "mati", "mute" end
+		if not VaultBindable then return "ERROR: Vaultbindable ga ketemu", "err" end
+		return "aktif", "on"
+	end,
+	fastText = function()
+		if not state.fast then return "mati", "mute" end
+		if fastErr then return "ERROR: SurvivorVault ga ketemu", "err" end
+		if fastApplied then return "aktif", "on" end
+		return "menunggu", "mute"
+	end,
+}
+end)(CFG, Parry)
+
+;(function(HUB, Parry)
+--[[
+	DV_NextKiller | prediksi killer ronde berikutnya (real time)
+	Executor : Delta (client-side only)
+
+	Sumber data (atribut Player yang direplikasi server ke semua client, dari dump):
+	- KillerChance  : bobot peluang jadi killer (bisa dinaikkan lewat produk "+Sin")
+	- AllowKiller   : false = pemain ini menolak jadi killer
+	- SelectedKiller: karakter killer yang dipilih (Veil, Abysswalker, Butcher, ...)
+	- Team          : "Killer" kalau ronde sudah jalan (killer asli)
+
+	Prediksi  : peluang = KillerChance / total KillerChance semua kandidat.
+	            Kandidat teratas = perkiraan killer berikutnya.
+	CATATAN   : algoritma pemilihan di server TIDAK ada di dump, jadi ini estimasi
+	            berbobot, bukan jaminan. Kalau pemilihan server ternyata acak berbobot,
+	            kandidat teratas cuma "paling mungkin", bukan "pasti".
+	Lobby     : ESP muncul di kandidat teratas (tembus tembok) + nama, peluang, killer.
+	Ronde     : (opsional) ESP di killer asli + karakter yang dipakai.
+]]
+
+local Players = game:GetService("Players")
+local lp      = Players.LocalPlayer
+local genv    = (getgenv and getgenv()) or _G
+
+if genv.__DV_NEXTK_CLEANUP then
+	pcall(genv.__DV_NEXTK_CLEANUP)
+end
+
+local CFG   = HUB.nextk
+local alive = true
+local dirty = true
+local conns, pconns = {}, {}
+local esp = {}   -- [Player] = { hl, bb, title, info }
+local holder
+local lastTop
+
+local pred = { list = {}, total = 0, top = nil, tie = false, real = nil, phase = "lobby" }
+
+----------------------------------------------------------------
+-- DATA
+----------------------------------------------------------------
+local function eligible(p)
+	if p:GetAttribute("AllowKiller") == false then return false end
+	if p:GetAttribute("spectate") == true then return false end
+	return true
+end
+
+local function isKillerTeam(p)
+	local t = p.Team
+	return t ~= nil and string.lower(t.Name) == "killer"
+end
+
+local function killerOf(p, real)
+	if real then
+		local ch = p.Character
+		local m = ch and ch:GetAttribute("MorphedKiller")
+		if type(m) == "string" and m ~= "" then return m end
+	end
+	local s = p:GetAttribute("SelectedKiller")
+	if type(s) == "string" and s ~= "" then return s end
+	return "?"
+end
+
+local function pct(x)
+	return string.format("%d%%", math.floor(x * 100 + 0.5))
+end
+
+local function recompute()
+	local real, list, total = nil, {}, 0
+	for _, p in ipairs(Players:GetPlayers()) do
+		if isKillerTeam(p) then
+			real = real or p
+		elseif eligible(p) then
+			local c = p:GetAttribute("KillerChance")
+			if type(c) == "number" and c > 0 then
+				table.insert(list, { p = p, chance = c })
+				total += c
+			end
+		end
+	end
+	table.sort(list, function(a, b)
+		if a.chance ~= b.chance then return a.chance > b.chance end
+		return a.p.Name < b.p.Name
+	end)
+	for _, e in ipairs(list) do
+		e.prob = total > 0 and e.chance / total or 0
+	end
+	pred.list, pred.total, pred.real = list, total, real
+	pred.top = list[1]
+	pred.tie = list[2] ~= nil and list[1].chance == list[2].chance
+	pred.phase = real and "round" or "lobby"
+end
+
+----------------------------------------------------------------
+-- ESP
+----------------------------------------------------------------
+local function getHolder()
+	if holder and holder.Parent then return holder end
+	holder = Instance.new("Folder")
+	holder.Name = "DVNextKiller"
+	local ok = pcall(function()
+		holder.Parent = (gethui and gethui()) or game:GetService("CoreGui")
+	end)
+	if not ok or not holder.Parent then
+		holder.Parent = lp:WaitForChild("PlayerGui")
+	end
+	return holder
+end
+
+local function newLabel(parent, y, h, size, font)
+	local l = Instance.new("TextLabel")
+	l.BackgroundTransparency = 1
+	l.Size = UDim2.new(1, 0, 0, h)
+	l.Position = UDim2.new(0, 0, 0, y)
+	l.Font = font
+	l.TextSize = size
+	l.TextColor3 = Color3.new(1, 1, 1)
+	l.TextStrokeTransparency = 0.35
+	l.TextStrokeColor3 = Color3.new(0, 0, 0)
+	l.Text = ""
+	l.Parent = parent
+	return l
+end
+
+local function makeEsp()
+	local h = getHolder()
+	local hl = Instance.new("Highlight")
+	hl.FillTransparency = 0.55
+	hl.OutlineTransparency = 0
+	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	hl.Parent = h
+
+	local bb = Instance.new("BillboardGui")
+	bb.Size = UDim2.fromOffset(220, 48)
+	bb.StudsOffset = Vector3.new(0, 3.4, 0)
+	bb.AlwaysOnTop = true
+	bb.LightInfluence = 0
+	bb.Parent = h
+
+	local title = newLabel(bb, 0, 18, 14, Enum.Font.GothamBold)
+	local info  = newLabel(bb, 18, 30, 12, Enum.Font.GothamMedium)
+	info.TextWrapped = true
+	info.TextYAlignment = Enum.TextYAlignment.Top
+	return { hl = hl, bb = bb, title = title, info = info }
+end
+
+local function destroyEsp(p)
+	local e = esp[p]
+	if not e then return end
+	esp[p] = nil
+	pcall(function() e.hl:Destroy() end)
+	pcall(function() e.bb:Destroy() end)
+end
+
+local RED    = Color3.fromRGB(255, 45, 45)
+local ORANGE = Color3.fromRGB(255, 150, 40)
+
+local function paint(p, w)
+	local ch = p.Character
+	local root = ch and (ch:FindFirstChild("Head") or ch:FindFirstChild("HumanoidRootPart"))
+	if not ch or not root then
+		destroyEsp(p)
+		return
+	end
+	local e = esp[p]
+	if not e then
+		e = makeEsp()
+		esp[p] = e
+	end
+	local col = (w.real or w.rank == 1) and RED or ORANGE
+	e.hl.Adornee = ch
+	e.hl.FillColor = col
+	e.hl.OutlineColor = Color3.new(1, 1, 1)
+	e.bb.Adornee = root
+	e.title.TextColor3 = col
+	e.title.Text = w.real and "KILLER (RONDE)"
+		or (w.rank == 1 and "KILLER BERIKUTNYA" or ("KANDIDAT #" .. w.rank))
+
+	local parts = { p.DisplayName }
+	if w.real then
+		if CFG.killer then table.insert(parts, killerOf(p, true)) end
+	else
+		local line = {}
+		if CFG.chance then table.insert(line, pct(w.e.prob)) end
+		if CFG.killer then table.insert(line, killerOf(p, false)) end
+		if #line > 0 then table.insert(parts, table.concat(line, " | ")) end
+	end
+	e.info.Text = table.concat(parts, "\n")
+end
+
+local function apply()
+	local want = {}
+	if CFG.enabled and CFG.esp then
+		if pred.phase == "lobby" then
+			for i = 1, math.min(math.floor(CFG.top), #pred.list) do
+				local e = pred.list[i]
+				if e.p ~= lp then want[e.p] = { rank = i, e = e } end
+			end
+		elseif CFG.roundEsp and pred.real and pred.real ~= lp then
+			want[pred.real] = { real = true }
+		end
+	end
+	for p in pairs(esp) do
+		if not want[p] then destroyEsp(p) end
+	end
+	for p, w in pairs(want) do
+		paint(p, w)
+	end
+end
+
+----------------------------------------------------------------
+-- NOTIF (kandidat teratas berubah)
+----------------------------------------------------------------
+local function maybeAlert()
+	if not (CFG.enabled and CFG.alert) or pred.phase ~= "lobby" then
+		lastTop = nil
+		return
+	end
+	local t = pred.top and pred.top.p
+	if t == lastTop then return end
+	lastTop = t
+	if not t then return end
+	local who = (t == lp) and "KAMU" or t.DisplayName
+	local msg = "Killer berikutnya: " .. who .. " (" .. pct(pred.top.prob) .. ") | " .. killerOf(t, false)
+	pcall(function() notify(msg) end)
+end
+
+----------------------------------------------------------------
+-- HOOK PLAYER + LOOP
+----------------------------------------------------------------
+local WATCH = { KillerChance = true, SelectedKiller = true, AllowKiller = true, spectate = true }
+
+local function hook(p)
+	if pconns[p] then return end
+	local list = {}
+	table.insert(list, p.AttributeChanged:Connect(function(n)
+		if WATCH[n] then dirty = true end
+	end))
+	table.insert(list, p:GetPropertyChangedSignal("Team"):Connect(function() dirty = true end))
+	table.insert(list, p.CharacterAdded:Connect(function() dirty = true end))
+	pconns[p] = list
+	dirty = true
+end
+
+local function unhook(p)
+	local list = pconns[p]
+	if list then
+		for _, c in ipairs(list) do pcall(function() c:Disconnect() end) end
+		pconns[p] = nil
+	end
+	destroyEsp(p)
+	dirty = true
+end
+
+for _, p in ipairs(Players:GetPlayers()) do hook(p) end
+table.insert(conns, Players.PlayerAdded:Connect(hook))
+table.insert(conns, Players.PlayerRemoving:Connect(unhook))
+
+task.spawn(function()
+	local last = 0
+	while alive do
+		if dirty or os.clock() - last > 0.5 then
+			dirty, last = false, os.clock()
+			local ok = pcall(function()
+				recompute()
+				apply()
+				maybeAlert()
+			end)
+			if not ok then dirty = true end
+		end
+		task.wait(0.1)
+	end
+end)
+
+----------------------------------------------------------------
+-- CLEANUP
+----------------------------------------------------------------
+genv.__DV_NEXTK_CLEANUP = function()
+	alive = false
+	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+	for p in pairs(pconns) do unhook(p) end
+	for p in pairs(esp) do destroyEsp(p) end
+	if holder then pcall(function() holder:Destroy() end) end
+end
+
+----------------------------------------------------------------
+-- STATUS buat UI hub
+----------------------------------------------------------------
+Parry.nextK = {
+	summary = function()
+		if not CFG.enabled then return "mati", "mute" end
+		if pred.phase == "round" and pred.real then
+			return "ronde jalan: " .. pred.real.DisplayName .. " | " .. killerOf(pred.real, true), "on"
+		end
+		local t = pred.top
+		if not t then return "belum ada kandidat", "mute" end
+		local who = (t.p == lp) and "KAMU" or t.p.DisplayName
+		return who .. " " .. pct(t.prob) .. " | " .. killerOf(t.p, false) .. (pred.tie and " (seri)" or ""), "on"
+	end,
+	ranking = function()
+		if not CFG.enabled then return "" end
+		if pred.phase == "round" then
+			return "Ronde sedang berjalan. Prediksi lobby dijeda."
+		end
+		if #pred.list == 0 then return "Tidak ada pemain dengan KillerChance > 0." end
+		local rows = {}
+		for i = 1, math.min(#pred.list, 6) do
+			local e = pred.list[i]
+			rows[#rows + 1] = string.format("%d. %s%s  %s  (chance %s)  %s",
+				i, e.p.DisplayName, e.p == lp and " (kamu)" or "", pct(e.prob),
+				tostring(e.chance), killerOf(e.p, false))
+		end
+		if #pred.list > 6 then rows[#rows + 1] = "+" .. (#pred.list - 6) .. " kandidat lain" end
+		return table.concat(rows, "\n")
+	end,
+}
+end)(CFG, Parry)
+
 ;(function()
---[[ v15.2: AUTO VAULT (survivor) + AUTO HIT (killer)
-  Auto vault  : jalur asli game. Titik VaultPoint dipilih sendiri, lalu dikirim lewat
-                Remotes.Window.Vaultbindable (persis SurvivorActions.startVault), jadi
-                validasi animasi dan VaultEvent ke server tetap dilakukan game.
-                Animasi dipercepat lewat atribut karakter "vaultspeed" (dibaca
-                SurvivorAnimationsController saat Play), cuma di sisi client.
+--[[ v15.2: AUTO HIT (killer). Auto vault + fast vault sekarang dari DV_AutoFastVault (modul di atas).
   Auto hit    : survivor masuk jangkauan -> klik serangan lewat input asli game
                 (KillerActionController), badan dan kamera langsung menghadap survivor
                 tiap frame tanpa smoothing.
 ]]
-local VC,ML=CFG.vault,CFG.melee
-if type(VC)~="table"or type(ML)~="table"then return end
-local GUIDS=game:GetService("HttpService")
+local ML=CFG.melee
+if type(ML)~="table"then return end
 local PRI=Enum.RenderPriority.Last.Value+1
 local ZERO=Vector3.new(0,0,0)
-local BUSY={"isVaulting","isSliding","isDroppingPallet","isRepairing","isHealing","isUnhooking","isExiting"}
 
 local function flatv(v)return Vector3.new(v.X,0,v.Z)end
 local function me()
@@ -8510,133 +10062,6 @@ local hum=ch:FindFirstChildOfClass("Humanoid")
 local root=ch:FindFirstChild("HumanoidRootPart")
 if not(hum and root)or hum.Health<=0 then return nil end
 return ch,hum,root
-end
-
------------------------------------------------------------------ AUTO VAULT
-local VS={nextAt=0,acc=0,base=nil,applied=nil,fails=0,useInput=false,cycles=0,pauseUntil=0,n=0}
-
-local function vaultBindable()
-local r=RS:FindFirstChild("Remotes")
-local w=r and r:FindFirstChild("Window")
-return w and w:FindFirstChild("Vaultbindable")
-end
-
--- alasan vault ga boleh sekarang (nil = boleh). Syarat disalin dari SurvivorController/Proximity.
-local function vaultBlocked(ch,hum,root,ms)
-if hum.Health<=50 then return"hp"end
-if(ch:GetAttribute("HookCount")or 0)>=3 then return"hook"end
-if ch:GetAttribute("IsCarried")or ch:GetAttribute("IsHooked")then return"carry"end
-if ch:GetAttribute("Trapped")or ch:GetAttribute("Rooted")or ch:GetAttribute("Knocked")then return"trap"end
-if root:HasTag("doing action")then return"action"end
-if ms then
-if ms:GetAttribute("vaultYield")==true then return"yield"end
-for _,a in ipairs(BUSY)do
-if ms:GetAttribute(a)==true then return a end
-end
-if ms:GetAttribute("vaultReady")==false then return"noready"end
-end
-return nil
-end
-
--- jendela terdekat yang lagi kamu tuju: arah gerak ke titik + sejajar sumbu jendela
-local function pickWindow(ch,hum,root)
-local md=hum.MoveDirection
-local mv=Vector3.new(md.X,0,md.Z)
-if mv.Magnitude<0.1 then return nil end
-local vel=root.AssemblyLinearVelocity
-local spd=Vector3.new(vel.X,0,vel.Z).Magnitude
--- game cuma kasih vault cepat/perfect kalo nabrak jendela masih full sprint; kalo udah pelan deket jendela,
--- biarin dulu, nunggu sampe speed balik ke ambang lari baru fire (bukan sekedar minSpeed asal gerak)
-local runFloor=math.max(VC.minSpeed,hum.WalkSpeed*VC.runRatio)
-if spd<runFloor then return nil end
-mv=mv.Unit
-local pos=root.Position
-local cosA=math.cos(math.rad(VC.angle))
-local best,bestD
-for _,p in ipairs(CS:GetTagged("VaultPoint"))do
-if p:IsA("BasePart")and p.Parent and not p:IsDescendantOf(ch)and not CS:HasTag(p.Parent,"Blocked")then
-local d=flatv(p.Position-pos)
-local dist=d.Magnitude
-if dist<=VC.range and math.abs(p.Position.Y-pos.Y)<=7 then
-local toward=dist>0.3 and mv:Dot(d/dist)or 1
-local ax=flatv(p.CFrame.LookVector)
-local aligned=ax.Magnitude>0.001 and math.abs(mv:Dot(ax.Unit))>=cosA
-if toward>=0.5 and aligned and(not bestD or dist<bestD)then best,bestD=p,dist end
-end
-end
-end
-return best,bestD
-end
-
-local function pressSpace()
-return press(getBind("kb_action","Space"),0.05,"vim")
-end
-
-local function startVault(ch,ms,point,dist)
-local sprint=ch:GetAttribute("Sprinting")==true or UIS:IsKeyDown(Enum.KeyCode.LeftShift)
-local before=ch:GetAttribute("__VaultFireCount")or 0
-local bind=vaultBindable()
-local mode,id,ok,why
-if not VS.useInput and bind and ms then
-mode="game"
-id=GUIDS:GenerateGUID(false)
-ms:SetAttribute("isVaulting",true)
-ms:SetAttribute("VaultRequestId",id)
-ok,why=pcall(function()bind:Fire(point,sprint,id)end)
-if not ok then
-ms:SetAttribute("isVaulting",false)
-VS.useInput=true
-end
-else
-mode="input"
-ok,why=pressSpace()
-end
-log("VAULT",string.format("%s -> %s %.1f stud sprint=%s %s",mode,point.Parent and point.Parent.Name or"?",dist or 0,tostring(sprint),
-ok and"terkirim"or("gagal: "..tostring(why))))
-task.delay(0.35,function()
-if not alive()then return end
-local after=ch:GetAttribute("__VaultFireCount")or 0
-if after>before then
-VS.fails,VS.cycles=0,0
-VS.n=VS.n+1
-return
-end
-if mode=="game"and id and ms and ms.Parent and ms:GetAttribute("VaultRequestId")==id then
-ms:SetAttribute("isVaulting",false)
-end
-VS.fails=VS.fails+1
-if VS.fails>=3 then
-VS.fails=0
-VS.useInput=not VS.useInput
-VS.cycles=VS.cycles+1
-log("VAULT","3x ga masuk, pindah cara ke "..(VS.useInput and"input Space"or"bindable game"))
-if VS.cycles>=2 then
-VS.cycles=0
-VS.pauseUntil=os.clock()+10
-log("VAULT","dua cara gagal, auto vault jeda 10 detik (Salin log)")
-end
-end
-end)
-end
-
--- percepat animasi vault: atribut "vaultspeed" dibaca game tiap Play (client only, ga ke server)
-local function speedTick(ch,ms)
-local cur=ch:GetAttribute("vaultspeed")
-if type(cur)~="number"then return end
-local vaulting=ms and ms:GetAttribute("isVaulting")==true
-if VC.fast and vaulting then
-if VS.applied==nil or math.abs(cur-VS.applied)>1e-6 then VS.base=cur end
-local want=VS.base*math.clamp(VC.speed,1,4)
-if math.abs(cur-want)>1e-6 then
-VS.applied=want
-ch:SetAttribute("vaultspeed",want)
-else
-VS.applied=want
-end
-elseif VS.applied~=nil then
-if math.abs(cur-VS.applied)<1e-6 and VS.base then ch:SetAttribute("vaultspeed",VS.base)end
-VS.applied=nil
-end
 end
 
 ------------------------------------------------------------------ AUTO HIT
@@ -8899,14 +10324,6 @@ cam.CFrame=CFrame.lookAt(cam.CFrame.Position,r.Position)
 end
 
 local function restoreAll()
-local ch=LP.Character
-if ch and VS.applied~=nil then
-local cur=ch:GetAttribute("vaultspeed")
-if type(cur)=="number"and VS.base and math.abs(cur-VS.applied)<1e-6 then
-pcall(function()ch:SetAttribute("vaultspeed",VS.base)end)
-end
-end
-VS.applied=nil
 dropTarget()
 end
 ENV.DP3_AUTOX={restore=restoreAll}
@@ -8970,21 +10387,7 @@ if KS.tgt then dropTarget()end
 return
 end
 local ms=ch:FindFirstChild("CheckInterractable")
-if VC.fast or VS.applied~=nil then speedTick(ch,ms)end
 local now=os.clock()
-if VC.enabled and amSurvivor()and now>=VS.nextAt and now>=VS.pauseUntil then
-VS.acc=VS.acc+dt
-if VS.acc>=0.07 then
-VS.acc=0
-if not vaultBlocked(ch,hum,root,ms)then
-local pt,dist=pickWindow(ch,hum,root)
-if pt then
-VS.nextAt=now+math.max(VC.gap,0.2)
-startVault(ch,ms,pt,dist)
-end
-end
-end
-end
 meleeTick(ch,hum,root,ms,now)
 end))
 
@@ -9013,14 +10416,14 @@ log("HIT","error: "..tostring(err))
 end
 end)
 end
-log("AUTO","modul auto vault dan auto hit siap")
+log("AUTO","modul auto hit siap | auto vault + fast vault = DV_AutoFastVault | auto parry = DV_AutoParry_v6")
 end)()
 ;(function()
 local FILE="DP12_cfg.json"
 local HS=game:GetService("HttpService")
 local DEF={}
 local ENUMS={
-["parry.via"]=true,["esp.text"]=true,["esp.tier"]=true,["veil.mode"]=true,
+["esp.text"]=true,["esp.tier"]=true,["veil.mode"]=true,
 ["veil.part"]=true,["veil.priority"]=true,["veil.aimFrom"]=true,["gun.aimPoint"]=true,
 }
 for g,t in pairs(CFG)do
@@ -9037,7 +10440,6 @@ elseif path=="esp.enabled"and not v then pcall(ESP.clear)
 elseif path=="esp.tier"or path=="esp.adaptive"then pcall(ESP.resetGov)
 elseif path=="gun.learn"and not v then Gun.leadAdj,Gun.biasR,Gun.biasU=0,0,0
 elseif path=="gun.instant"and v then Gun.ins.off,Gun.ins.streak,Gun.ins.err=false,0,0
-elseif path=="parry.via"and v=="game"then PG.scanAt,PG.gap=0,1.5
 elseif path=="veil.mode"then Veil.heldKey,Veil.heldBtn,Veil.toggled=false,false,false
 end
 end
@@ -9109,10 +10511,11 @@ for k2,v2 in pairs(Skill.qHist or{})do qh[#qh+1]=k2.."x"..v2 end
 table.sort(qh)
 local L={
 string.format("DP v20 | ping %.0f ms | fps %.0f",Net.rtt*1000,1/Net.frameDt),
-string.format("parry: kirim %d | ok %d | meleset %d | antisipasi %d (ok %d, meleset %d)",Parry.nFire or 0,Parry.nOk or 0,Parry.nMiss or 0,Parry.preN or 0,Parry.preOk or 0,Parry.preMiss or 0),
+string.format("parry (DV v6): kirim %d | kena %d | meleset %d",Parry.nFire or 0,Parry.nOk or 0,Parry.nMiss or 0),
+(Parry.dv and Parry.dv.summary()or"parry: modul belum jalan"),
 "360: "..((Parry.t360 and Parry.t360.statusText())or"-"),
 string.format("dodge: %d kali (animasi %d, antisipasi %d) | ga kena %d | kena %d | nunggu parry %d | diblok %d | animasi kebaca %d | terakhir: %s",dg.n,dg.anim,dg.pre,dg.ok or 0,dg.hit or 0,dg.wait or 0,dg.blocked,dg.seen,tostring(dg.why or"-")),
-string.format("cfg: parry.predict=%s fireUnknown=%s slack=%.2f | dodge.predict=%s onlyCooldown=%s | skill.precise=%s",tostring(CFG.parry.predict),tostring(CFG.parry.fireUnknown),CFG.parry.slack,tostring(CFG.dodge.predict),tostring(CFG.dodge.onlyCooldown),tostring(CFG.skill.precise)),
+string.format("cfg: parry.autoLead=%s early=%s lead=%.2f | vault.enabled=%s fast=%s | dodge.predict=%s onlyCooldown=%s | skill.precise=%s",tostring(CFG.parry.autoLead),tostring(CFG.parry.early),CFG.parry.leadTime,tostring(CFG.vault.enabled),tostring(CFG.vault.fast),tostring(CFG.dodge.predict),tostring(CFG.dodge.onlyCooldown),tostring(CFG.skill.precise)),
 string.format("gun: %s | hit %d/%d | auto fire %s | silent %s | instan %s (ok %d, gagal %d) | kehalang %d",tostring(Gun.status),Gun.hits,Gun.shots,CFG.gun.trigger and"ON"or"OFF",CFG.gun.silent and"ON"or"OFF",(CFG.gun.instant and(Gun.ins.off and"MATI-OTOMATIS"or"ON")or"OFF"),Gun.ins.ok,Gun.ins.bad,Gun.blk or 0),
 Gun.profText(ESP.stat.stepMs),
 string.format("skill: rung %s | hasil %d | args %s",tostring(Skill.tierName or"-"),Skill.resultN or 0,#qh>0 and table.concat(qh," ")or"-"),
@@ -9128,6 +10531,7 @@ table.concat(LOG,"\n"),
 return table.concat(L,"\n")
 end
 API.Analyze=API.Summary
+API.DV={parry=Parry.dv,vault=Parry.dvVault,nextk=Parry.nextK}
 function API.ESP()return ESP.stat end
 API.Reset=resetAll
 API.Act={
@@ -9157,8 +10561,13 @@ task.spawn(function()pcall(Veil.dumpMath)end)
 end,
 resetCalib=function()Veil.resetCalib();notify("Kalibrasi Veil dihapus")end,
 espReset=function()pcall(ESP.clear);pcall(ESP.resetGov);notify("Skala ESP direset")end,
+parryMark=function()local dv=Parry.dv;if dv then notify(dv.act.mark())end end,
+parryTest=function()local dv=Parry.dv;if dv then notify(dv.act.test())end end,
+parryCopy=function()local dv=Parry.dv;if dv then notify(dv.act.copy())end end,
+parryReset=function()local dv=Parry.dv;if dv then notify(dv.act.reset())end end,
 }
 function API.Stop()
+pcall(function()if ENV.__DV_PARRY_CLEANUP then ENV.__DV_PARRY_CLEANUP()end;if ENV.__DV_VAULT_CLEANUP then ENV.__DV_VAULT_CLEANUP()end;if ENV.__DV_NEXTK_CLEANUP then ENV.__DV_NEXTK_CLEANUP()end end)
 if ENV.DP3_TOKEN==TOKEN then ENV.DP3_TOKEN=nil end
 for _,c in ipairs(Conns)do pcall(function()c:Disconnect()end)end
 pcall(function()local ax=ENV.DP3_AUTOX;if ax and ax.restore then ax.restore()end end)
@@ -9685,9 +11094,9 @@ return lbl(row,val,9,color,{
 Size=UDim2.new(0.5,-6,1,0),Position=UDim2.new(0.5,0,0,0),TextXAlignment=RIGHT,
 })
 end
-local statusVal=NX.infoRow("STATUS","● READY",GREEN)
+local statusVal=NX.infoRow("STATUS","â— READY",GREEN)
 local applyBtn=new("TextButton",{
-Text="⚡ APPLY NUKE",Font=Enum.Font.Code,TextSize=10,
+Text="âš¡ APPLY NUKE",Font=Enum.Font.Code,TextSize=10,
 TextColor3=Color3.new(0,0,0),BackgroundColor3=Color3.fromRGB(0,220,110),
 Size=UDim2.new(1,0,0,28),BorderSizePixel=0,LayoutOrder=nextOrd(),
 },body)
@@ -9713,8 +11122,8 @@ b.MouseButton1Click:Connect(onClick)
 return b
 end
 NX.actionRow=NX.btnRow()
-NX.smallBtn(NX.actionRow,"↺ RESTORE",Color3.fromRGB(200,200,200),2,function()restoreAll()end)
-NX.smallBtn(NX.actionRow,"✕ UNLOAD",Color3.fromRGB(220,90,80),2,function()unload()end)
+NX.smallBtn(NX.actionRow,"â†º RESTORE",Color3.fromRGB(200,200,200),2,function()restoreAll()end)
+NX.smallBtn(NX.actionRow,"âœ• UNLOAD",Color3.fromRGB(220,90,80),2,function()unload()end)
 local logBox=new("TextLabel",{
 Text="ready.",Font=Enum.Font.Code,TextSize=8,TextColor3=Color3.fromRGB(80,80,80),
 BackgroundColor3=Color3.fromRGB(8,8,8),Size=UDim2.new(1,0,0,28),
@@ -9935,7 +11344,7 @@ okStreak=0
 if tier<2 then
 tier+=1
 log("adaptive T"..tier..": dist "..math.floor(userDist*TIER_DIST[tier+1]))
-setStatus("● ADAPTIVE T"..tier,AMBER)
+setStatus("â— ADAPTIVE T"..tier,AMBER)
 end
 elseif currentFPS>=good and tier>0 then
 okStreak+=1
@@ -9943,7 +11352,7 @@ if okStreak>=2 then
 okStreak=0
 tier-=1
 log("adaptive T"..tier..": pulih")
-setStatus(tier>0 and"● ADAPTIVE T"..tier or"● ACTIVE",tier>0 and AMBER or GREEN)
+setStatus(tier>0 and"â— ADAPTIVE T"..tier or"â— ACTIVE",tier>0 and AMBER or GREEN)
 end
 else
 okStreak=0
@@ -9975,15 +11384,15 @@ hset(terrain,"Decoration",false)
 end
 end
 function NX.setApplyIdle()
-applyBtn.Text="⚡ APPLY NUKE"
+applyBtn.Text="âš¡ APPLY NUKE"
 applyBtn.BackgroundColor3=Color3.fromRGB(0,220,110)
 applyBtn.TextColor3=Color3.new(0,0,0)
 end
 function NX.onNukeDone()
 nukeActive=false
-log(nukeTotal.." obj | "..culledN.." hidden ✓")
-setStatus(tier>0 and"● ADAPTIVE T"..tier or"● ACTIVE",tier>0 and AMBER or GREEN)
-applyBtn.Text="⚡ RE-APPLY"
+log(nukeTotal.." obj | "..culledN.." hidden âœ“")
+setStatus(tier>0 and"â— ADAPTIVE T"..tier or"â— ACTIVE",tier>0 and AMBER or GREEN)
+applyBtn.Text="âš¡ RE-APPLY"
 applyBtn.BackgroundColor3=Color3.fromRGB(0,220,110)
 applyBtn.TextColor3=Color3.new(0,0,0)
 end
@@ -9994,12 +11403,12 @@ fpsBeforeVal.Text=currentFPS.." fps"
 fpsBeforeVal.TextColor3=colorFPS(currentFPS)
 end
 applied,nukeActive=true,true
-setStatus("● RUNNING",AMBER)
+setStatus("â— RUNNING",AMBER)
 applyBtn.Text="..."
 applyBtn.BackgroundColor3=Color3.fromRGB(30,30,30)
 applyBtn.TextColor3=Color3.fromRGB(0,220,110)
 local capOk=env.NonoHubCap and true or tryFPSCap(fpsCapValue)
-log("fps cap "..fpsCapValue..(capOk and" ✓"or" (no executor)"))
+log("fps cap "..fpsCapValue..(capOk and" âœ“"or" (no executor)"))
 NX.applyGlobals()
 if state.fx then NX.killTemplates()end
 NX.walk={stack={workspace},sp=1}
@@ -10038,13 +11447,13 @@ end
 restoreAll=function()
 if busy then return end
 busy=true
-setStatus("● RESTORING",AMBER)
+setStatus("â— RESTORING",AMBER)
 task.spawn(function()
 NX.runRestore(false)
 NX.setApplyIdle()
 fpsAfterVal.Text="-- fps"
 fpsAfterVal.TextColor3=DIM
-setStatus("● READY",GREEN)
+setStatus("â— READY",GREEN)
 log("restored")
 busy=false
 end)
@@ -10644,7 +12053,7 @@ local m=MOD[key]
 m.state,m.t0,m.err="loading",os.clock(),nil
 if key=="par"then AP,CFG13=nil,nil
 else LG={sl={},tg={}};CFGT.lagcfg=nil end
-log(m.label..": menghubungkan ulang…","warn")
+log(m.label..": menghubungkan ulangâ€¦","warn")
 end
 function K.revive(key)
 K.reattach(key)
@@ -10825,7 +12234,7 @@ return false
 end
 function K.modNote(m)
 if m.state=="ready"then return""end
-if m.state=="loading"then return"Memuat modul…"end
+if m.state=="loading"then return"Memuat modulâ€¦"end
 if m.state=="gone"then return"Anti-lag dilepas. Hubungkan ulang untuk memuat lagi."end
 return m.err or m.note
 end
@@ -10843,7 +12252,7 @@ if not K.ready(m)then return end
 if V.lag.running then return end
 local api=K.nono()
 if api then pcall(api.Apply)else K.fireSig(LG.apply,"MouseButton1Click")end
-log("Anti-lag memproses objek…")
+log("Anti-lag memproses objekâ€¦")
 end
 function K.lagRestore()
 if MOD.lag.state~="ready"then return end
@@ -10929,10 +12338,9 @@ end
 local OPT_DESC={
 ["gun.instant"]="auto fire nembak langsung tanpa nunggu charge, step dipilih dari roll",["gun.multiLOS"]="titik bidik digeser ke bagian badan yang kelihatan kalau ketutup",["gun.centerFirst"]="titik bidik balik ke tengah badan begitu tengah kebuka (geseran ga nempel di pinggir)",["gun.fireLOS"]="auto fire nahan tembakan kalau garis ke killer ketutup",["gun.noAim"]="instan nembak walau aim ga ditahan (eksperimen)",["gun.insWait"]="lama nunggu balasan server buat tembakan instan (dtk)",["gun.losForce"]="dekat killer: nekat nembak setelah garis ketutup segini lama (dtk)",
 ["dodge.chaseRange"]="killer masuk segini (stud) -> 360 mulai",["dodge.radiusNear"]="radius lingkaran saat killer nempel (stud)",["dodge.radiusFar"]="radius lingkaran saat killer masih jauh (stud)",["dodge.burstRadius"]="radius lingkaran saat serangan kebaca (stud)",["dodge.burstTime"]="lama putaran saat serangan kebaca (dtk)",["dodge.minTurn"]="kecepatan putar minimum (rad/dtk)",["dodge.maxTurn"]="kecepatan putar maksimum (rad/dtk)",["dodge.spinAccel"]="percepatan putar, kecil = lebih halus (rad/dtk2)",["dodge.dirHold"]="arah putar minimal ditahan segini sebelum boleh balik (dtk)",["dodge.orbit"]="analog + kamera dipaksa muter mengitari killer ke belakangnya, berhasil -> kontrol balik normal",["dodge.orbitChase"]="orbit mulai otomatis saat killer ngadep dan ngedeketin",["dodge.orbitRange"]="jarak killer (stud) buat orbit otomatis",["dodge.orbitRadius"]="radius orbit mengitari killer (stud)",["dodge.orbitBehind"]="orbit dianggap berhasil kalau dot(hadap killer, posisiku) <= nilai ini (-1 = tepat di belakang)",["dodge.orbitMax"]="batas waktu satu orbit (dtk)",["dodge.orbitCool"]="jeda kontrol normal setelah orbit selesai (dtk)",["dodge.orbitCamTurn"]="kecepatan maks kamera ngikutin arah orbit (rad/dtk)",
-["parry.range"]="jangkauan hit / parry (stud)",["parry.frontDot"]="killer harus di depan segini (dot)",
-["parry.hitGuess"]="tebakan detik animasi mulai ke kena (animasi baru)",["parry.arriveLead"]="parry nyampe server segini sebelum kena (dtk)",
-["parry.slack"]="telat segini masih dikirim (dtk)",["parry.via"]="game = ParryClient asli, input, remote",
-["parry.minChance"]="rasio minimal kena per muncul biar animasi diparry",["parry.pollWindow"]="tunggu killer masuk jangkauan (dtk)",
+["parry.leadTime"]="detik parry ditembak sebelum impact (Auto Lead ngubah sendiri)",["parry.autoLead"]="lead dipelajari dari jawaban server (telat = lead naik, kecepetan = turun)",
+["parry.early"]="parry juga ditembak pas fase lungehold (kecepetan = cooldown 60 dtk)",["parry.autoEquip"]="dagger di-equip otomatis kalau killer dekat",
+["vault.reach"]="jarak (stud) ke VaultPoint buat auto vault",["vault.cooldown"]="jeda antar auto vault (dtk)",
 ["gun.lockFov"]="sudut maks target di-lock (derajat)",["gun.lockSmooth"]="1 = keras, kecil = halus",
 ["gun.fireStuds"]="toleransi auto fire (stud)",["gun.fireTol"]="toleransi sudut maks auto fire (derajat)",
 ["gun.leadPing"]="x ping buat prediksi posisi killer",["gun.hitRadius"]="jarak peluru ke badan yang dianggap pas (stud)",
@@ -10961,7 +12369,7 @@ local OPT_DESC={
 ["veil.holdBlocked"]="lock Veil ditahan walau target ketutup tembok / objek",["veil.blockedHold"]="batas tahan lock ketutup (dtk), 0 = tanpa batas",
 }
 local OPT_ENUM={
-["parry.via"]={"game","input","remote"},["esp.text"]={"full","mini","off"},
+["esp.text"]={"full","mini","off"},
 ["veil.mode"]={"hold","toggle","auto"},["veil.part"]={"auto","head","body"},
 ["veil.priority"]={"cross","near","lowhp"},["veil.aimFrom"]={"cam","spawn"},
 ["esp.tier"]={"auto","full","light","eco","min"},["gun.aimPoint"]={"auto","head","body"},
@@ -10969,9 +12377,9 @@ local OPT_ENUM={
 local OPT_HIDE={["skill.zoneLo"]=true,["skill.zoneHi"]=true}
 local OPT_RANGE={
 ["esp.maxDist"]={0,1500,50},["gun.fireStep"]={0,3,1},["skill.offset"]={-40,40,1},["gun.lead"]={0,1,1},
-["veil.gravity"]={0,300,5},["parry.minDelay"]={0,0.5,0.01},["parry.maxDelay"]={0.1,1.5,0.01},
+["veil.gravity"]={0,300,5},["parry.leadTime"]={0,0.3,0.01},
 ["esp.textDistPlayers"]={0,300,10},["esp.textDistObjs"]={0,300,10},["veil.throwHold"]={0,1,0.01},
-["parry.range"]={4,30,1},["gun.lockFov"]={10,180,5},["veil.fov"]={5,120,1},["veil.maxDist"]={50,500,10},
+["gun.lockFov"]={10,180,5},["veil.fov"]={5,120,1},["veil.maxDist"]={50,500,10},
 ["gun.maxDist"]={50,500,10},["gun.snapFov"]={1,30,1},["veil.speed"]={20,400,5},
 ["esp.costBudget"]={40,400,10},["esp.targetFps"]={20,144,5},["esp.minScale"]={0.1,1,0.05},
 ["esp.updateHz"]={3,30,1},["esp.objMax"]={6,80,2},["esp.maxHighlights"]={4,28,1},
@@ -11019,9 +12427,9 @@ W.seg(parent,labels,K.pstr(k,labels))
 end
 end
 end
-local PLABEL={["light.enabled"]="Terang peta",["parry.enabled"]="Auto parry",["skill.enabled"]="Auto skill check",["gun.aimLock"]="Aim lock gun",
+local PLABEL={["nextk.enabled"]="Prediksi killer berikutnya",["nextk.esp"]="ESP kandidat killer",["nextk.roundEsp"]="ESP killer asli saat ronde",["nextk.chance"]="Tampil peluang killer",["nextk.killer"]="Tampil killer dipakai",["nextk.alert"]="Notif kandidat killer",["light.enabled"]="Terang peta",["parry.enabled"]="Auto parry",["skill.enabled"]="Auto skill check",["gun.aimLock"]="Aim lock gun",
 ["gun.trigger"]="Auto fire",["gun.smart"]="Gun pintar (nunggu momen kena)",["gun.snap"]="Gun snap",["gun.silent"]="Silent aim gun",["veil.silent"]="Silent aim spear",["esp.enabled"]="ESP",["ring.enabled"]="Cincin killer",
-["veil.enabled"]="Lock killer",["vault.enabled"]="Auto vault",["melee.enabled"]="Auto hit",["vault.fast"]="Vault cepat",["skill.hideUI"]="Sembunyikan UI skill check",["dodge.enabled"]="Auto dodge",["gun.instant"]="Tembak instan",["gun.multiLOS"]="Garis tembak pintar",["gun.centerFirst"]="Bidik tengah dulu",["gun.fireLOS"]="Auto fire tunggu garis bersih",["gun.noAim"]="Tembak tanpa aim",["dodge.mode360"]="360 Tech dodge",["dodge.chase"]="Auto 360 saat dikejar",["dodge.autoMove"]="Auto maju saat 360"}
+["veil.enabled"]="Lock killer",["vault.enabled"]="Auto vault",["melee.enabled"]="Auto hit",["vault.fast"]="Fast vault",["skill.hideUI"]="Sembunyikan UI skill check",["dodge.enabled"]="Auto dodge",["gun.instant"]="Tembak instan",["gun.multiLOS"]="Garis tembak pintar",["gun.centerFirst"]="Bidik tengah dulu",["gun.fireLOS"]="Auto fire tunggu garis bersih",["gun.noAim"]="Tembak tanpa aim",["dodge.mode360"]="360 Tech dodge",["dodge.chase"]="Auto 360 saat dikejar",["dodge.autoMove"]="Auto maju saat 360"}
 function K.pGet(key)
 if MOD.par.state~="ready"or not CFG13 then return nil end
 return CFG13[key]
@@ -11847,7 +13255,7 @@ end
 end
 UI.title=label(UI.hd,"VIOLENCE DISTRIC",14,WHITE,BLACK,{Position=UDim2.fromOffset(TX,4),Size=UDim2.new(1,-190,0,20),
 TextTruncate=Enum.TextTruncate.AtEnd,ZIndex=6,TextStrokeTransparency=0.55,TextStrokeColor3=TH.rim})
-UI.cap=label(UI.hd,"v"..VERSION.." · By Copycat",9,Color3.fromRGB(207,219,255),MONO,{Position=UDim2.fromOffset(TX,23),Size=UDim2.new(1,-190,0,12),
+UI.cap=label(UI.hd,"v"..VERSION.." Â· By Copycat",9,Color3.fromRGB(207,219,255),MONO,{Position=UDim2.fromOffset(TX,23),Size=UDim2.new(1,-190,0,12),
 TextTruncate=Enum.TextTruncate.AtEnd,ZIndex=6})
 end
 local fpsPill=new("Frame",{Size=UDim2.fromOffset(72,22),Position=UDim2.new(1,-150,0,9),BackgroundColor3=TH.dark,
@@ -12582,7 +13990,7 @@ if m.state=="loading"then txt,c,on="MEMUAT",TH.amb,false
 elseif m.state~="ready"then txt,c,on="N/A",TH.err,false
 elseif tabId=="lag"then
 if V.lag.running then txt,c,on="PROSES "..V.lag.prog.."%",TH.amb,true
-elseif V.lag.applied then txt,c,on="AKTIF · "..V.lag.hidden.." part",TH.on,true
+elseif V.lag.applied then txt,c,on="AKTIF Â· "..V.lag.hidden.." part",TH.on,true
 else txt,c,on="BELUM DITERAPKAN",TH.mute,false end
 elseif tabId=="esp"then
 local s=V.esp
@@ -12650,10 +14058,10 @@ W.btnRow(p,{{"Nyalakan semua","pri",K.allOn},{"Matikan semua","norm",K.allOff}})
 W.heading(p,"Sistem")
 local sysg=new("Frame",{Size=UDim2.new(1,0,0,132),BackgroundTransparency=1,LayoutOrder=nextLO()},p)
 new("UIGridLayout",{CellSize=UDim2.new(0.5,-4,0,62),CellPadding=UDim2.fromOffset(8,8),SortOrder=Enum.SortOrder.LayoutOrder},sysg)
-W.sysCard(sysg,"SURVIVOR","srv","Parry · Skill check · Gun")
-W.sysCard(sysg,"KILLER","klr","Lock · POV · Auto hit")
+W.sysCard(sysg,"SURVIVOR","srv","Parry Â· Skill check Â· Gun")
+W.sysCard(sysg,"KILLER","klr","Lock Â· POV Â· Auto hit")
 W.sysCard(sysg,"ESP","esp","Outline dan info objek")
-W.sysCard(sysg,"ANTI-LAG","lag","Nono · cap FPS · auto boost")
+W.sysCard(sysg,"ANTI-LAG","lag","Nono Â· cap FPS Â· auto boost")
 do
 local cx=W.section(p,"Trik Distrik",true)
 local function xd()return K.XDP end
@@ -12683,7 +14091,7 @@ local gset=W.chipRow(cx,"Tebakan terakhir","Killer yang diprediksi untuk ronde b
 reg(function()
 local X=xd()
 local g=X and X.lastGuess or ""
-if g~=""then gset(g..((X.total or 0)>0 and(" · "..X.hits.."/"..X.total)or""),TH.gold)else gset("belum ada",TH.mute)end
+if g~=""then gset(g..((X.total or 0)>0 and(" Â· "..X.hits.."/"..X.total)or""),TH.gold)else gset("belum ada",TH.mute)end
 end)
 W.btnRow(cx,{
 {"Tebak killer","pri",function()local X=xd();if X then pcall(function()X.guess(true)end)else toast("Modul trik belum siap","err")end end,2},
@@ -12718,7 +14126,7 @@ do
 local p=UI.panes.srv
 W.banner(p,"par")
 local c1=W.stack(p)
-W.toggle(c1,"Auto parry","Parry otomatis dari animasi killer (Parrying Dagger). Hotkey F1",K.pbool("parry.enabled"))
+W.toggle(c1,"Auto parry","Parry otomatis dari animasi killer / tombak Veil (DV Auto Parry v6). Hotkey F1",K.pbool("parry.enabled"))
 W.toggle(c1,"Auto skill check","Tekan skill check tepat di tengah zona. Hotkey F3",K.pbool("skill.enabled"))
 W.toggle(c1,"Kunci target gun (silent)","Target killer dikunci tanpa menggerakkan kamera. Hotkey F6",K.pbool("gun.aimLock"))
 W.toggle(c1,"Auto fire","Tembak otomatis saat bidikan pas. Hotkey F5",K.pbool("gun.trigger"))
@@ -12727,7 +14135,6 @@ W.toggle(c1,"Gun pintar","Peluru ada: tembak cepat begitu roll aman. Peluru habi
 W.toggle(c1,"Gun snap","Tembakan manual dibelokkan pas ke badan killer. Hotkey F2",K.pbool("gun.snap"))
 W.toggle(c1,"Silent aim gun","Peluru dibelokkan ke killer walau crosshair jauh dari badan. Hotkey End",K.pbool("gun.silent"))
 W.toggle(c1,"Cincin dan garis killer","Jangkauan parry dan kerucut serang killer",K.pbool("ring.enabled"))
-W.toggle(c1,"Auto vault jendela","Lompat jendela otomatis saat kamu lari menuju jendela. Hotkey Insert",K.pbool("vault.enabled"))
 W.toggle(c1,"Auto dodge","Hindar otomatis begitu animasi serang killer kebaca. Default cuma jalan pas parry lagi cooldown. Hotkey F9",K.pbool("dodge.enabled"))
 W.toggle(c1,"Dodge antisipasi","Geser sebelum animasi serang kalau killer nempel, ngadep, dan ngedeketin (ping tinggi bikin reaksi telat)",K.pbool("dodge.predict"))
 W.toggle(c1,"Dodge cuma pas parry cooldown","Nyala = dodge jalan kalau parry lagi ga bisa dipakai (cooldown, HP di bawah 50%, silence). Mati = dodge selalu duluan dan parry ngalah",K.pbool("dodge.onlyCooldown"))
@@ -12736,7 +14143,6 @@ W.toggle(c1,"Auto 360 saat dikejar","Mulai muter otomatis begitu killer ngejar d
 W.toggle(c1,"Auto maju saat 360","Kalau joystick dilepas pas 360 jalan, karakter tetap maju relatif kamera. Mati = cuma kamera yang muter, kamu yang gerak",K.pbool("dodge.autoMove"))
 W.toggle(c1,"Orbit paksa ke belakang killer","Pas serangan kebaca atau killer nempel, analog dan kamera DIPAKSA muter mengitari killer sampai di belakangnya, lalu kontrol balik normal. Mati = 360 biasa",K.pbool("dodge.orbit"))
 W.toggle(c1,"Orbit otomatis saat dikejar","Orbit mulai sendiri begitu killer ngadep dan ngedeketin dalam jarak orbit, tanpa nunggu animasi serang",K.pbool("dodge.orbitChase"))
-W.toggle(c1,"Animasi vault cepat","Animasi lompat jendela dipercepat (client saja, semua vault)",K.pbool("vault.fast"))
 local setGun=W.chipRow(c1,"Gun",nil)
 reg(function()
 if MOD.par.state~="ready"then setGun("--",TH.mute);return end
@@ -12773,25 +14179,69 @@ W.slider(c360,"Jarak orbit otomatis",4,16,0.5," stud",K.pnum("dodge.orbitRange")
 W.slider(c360,"Radius orbit",2,6,0.2," stud",K.pnum("dodge.orbitRadius"))
 W.slider(c360,"Kecepatan kamera orbit",6,24,1," rad/dtk",K.pnum("dodge.orbitCamTurn"))
 W.slider(c360,"Batas waktu orbit",0.6,3,0.1," dtk",K.pnum("dodge.orbitMax"))
-local cvt=W.section(p,"Auto vault",false)
-W.slider(cvt,"Kecepatan animasi vault",1,3,0.1," x",K.pnum("vault.speed"))
-W.slider(cvt,"Jarak picu ke jendela",2,8,0.5," stud",K.pnum("vault.range"))
-W.slider(cvt,"Kecepatan lari minimal",0,16,1," st/dtk",K.pnum("vault.minSpeed"))
-W.slider(cvt,"Toleransi sudut ke jendela",20,80,5," °",K.pnum("vault.angle"))
-W.slider(cvt,"Jeda antar vault",0.2,2,0.05," dtk",K.pnum("vault.gap"))
-local c2=W.section(p,"Parry",true)
-W.slider(c2,"Jangkauan parry",4,30,1," stud",K.pnum("parry.range"))
-W.slider(c2,"Parry nyampe sebelum kena",0,0.4,0.01," dtk",K.pnum("parry.arriveLead"))
-W.slider(c2,"Toleransi telat",0,0.5,0.01," dtk",K.pnum("parry.slack"))
-W.slider(c2,"Sudut depan killer (dot)",-0.2,0.8,0.05,"",K.pnum("parry.frontDot"))
-W.row(c2,"Cara kirim parry","game = ParryClient asli (animasi dan cooldown ikut)")
-W.seg(c2,{"game","input","remote"},K.pstr("parry.via",{"game","input","remote"}))
-W.toggle(c2,"Belajar waktu kena","Waktu kena per animasi dipelajari dari damage",K.pbool("parry.learn"))
-W.toggle(c2,"Coba animasi baru","Animasi yang belum pernah kena tetap dicoba",K.pbool("parry.fireUnknown"))
-W.toggle(c2,"Parry antisipasi (judi)","Parry dikirim duluan pas killer nempel dan ngedeketin. Parry meleset = cooldown 60 dtk. Default mati",K.pbool("parry.predict"))
+local cvt=W.section(p,"Vault (DV_AutoFastVault)",false)
+W.toggle(cvt,"Auto vault","Lompat jendela otomatis: cari VaultPoint terdekat searah gerakan lalu tembak Vaultbindable. Hotkey Insert",K.pbool("vault.enabled"))
+W.toggle(cvt,"Fast vault","Patch SurvivorVault.evaluate: tier vault selalu fast, apapun kondisinya. Mati = fungsi asli dikembalikan",K.pbool("vault.fast"))
+W.slider(cvt,"Jarak picu ke jendela",2,10,0.5," stud",K.pnum("vault.reach"))
+W.slider(cvt,"Jeda antar auto vault",0.2,2,0.05," dtk",K.pnum("vault.cooldown"))
+local setAv=W.chipRow(cvt,"Status auto vault",nil)
+local setFv=W.chipRow(cvt,"Status fast vault",nil)
+reg(function()
+local dv=AP and AP.DV and AP.DV.vault
+if MOD.par.state~="ready"or not dv then setAv("--",TH.mute);setFv("--",TH.mute);return end
+local t,c=dv.autoText()
+setAv(t,c=="on"and TH.on or(c=="err"and TH.err or TH.mute))
+t,c=dv.fastText()
+setFv(t,c=="on"and TH.on or(c=="err"and TH.err or TH.mute))
+end)
+local cnk=W.section(p,"Killer berikutnya (prediksi)",true)
+W.toggle(cnk,"Prediksi killer berikutnya","Baca KillerChance tiap player (atribut yang direplikasi server). Peluang = chance / total kandidat, teratas = perkiraan killer ronde depan. Server yang memilih, jadi ini estimasi bukan jaminan",K.pbool("nextk.enabled"))
+W.toggle(cnk,"ESP kandidat di lobby","Kandidat killer muncul duluan di lobby, tembus tembok, lengkap dengan nama",K.pbool("nextk.esp"))
+W.toggle(cnk,"Tampilkan peluang","Persentase peluang di label ESP",K.pbool("nextk.chance"))
+W.toggle(cnk,"Tampilkan killer yang dipakai","Karakter killer terpilih (SelectedKiller) di label ESP",K.pbool("nextk.killer"))
+W.toggle(cnk,"ESP killer asli saat ronde","Setelah ronde mulai, tandai killer asli beserta karakternya. Default mati karena ESP utama sudah ada",K.pbool("nextk.roundEsp"))
+W.toggle(cnk,"Notif kandidat berubah","Munculkan notifikasi tiap kandidat teratas ganti",K.pbool("nextk.alert"))
+W.slider(cnk,"Jumlah kandidat di-ESP",1,3,1," orang",K.pnum("nextk.top"))
+local setNk=W.chipRow(cnk,"Prediksi",nil)
+local nkRank=label(cnk,"",10.5,TH.bone,FS,{Size=UDim2.new(1,0,0,0),AutomaticSize=AUTO_Y,TextWrapped=true,TextYAlignment=Enum.TextYAlignment.Top,LayoutOrder=nextLO()})
+reg(function()
+local nk=AP and AP.DV and AP.DV.nextk
+if MOD.par.state~="ready"or not nk then setNk("--",TH.mute);nkRank.Text="";return end
+local t,c=nk.summary()
+setNk(t,c=="on"and TH.on or(c=="err"and TH.err or TH.mute))
+nkRank.Text=nk.ranking()
+end)
+local c2=W.section(p,"Parry (DV Auto Parry v6)",true)
+W.toggle(c2,"Auto equip dagger","Parrying Dagger di-equip otomatis kalau killer lebih dekat dari 45 stud",K.pbool("parry.autoEquip"))
+W.toggle(c2,"Auto lead","Lead dipelajari dari jawaban server: gagal cd 0 = telat (lead naik), gagal cd>0 = kecepetan (lead turun)",K.pbool("parry.autoLead"))
+W.toggle(c2,"Early (lungehold)","Parry ikut ditembak pas fase nahan tombol killer. Default mati: kecepetan kena cooldown 60 dtk",K.pbool("parry.early"))
+W.slider(c2,"Lead parry",0,0.3,0.01," dtk",K.pnum("parry.leadTime"))
+W.btnRow(c2,{
+{"Tandai","norm",function()K.act("parryMark")end},
+{"Test","norm",function()K.act("parryTest")end},
+{"Salin log","norm",function()K.act("parryCopy")end},
+{"Reset hitung","norm",function()K.act("parryReset")end},
+})
+local function dvLabel(col)
+return label(c2,"",10.5,col,FS,{Size=UDim2.new(1,0,0,0),AutomaticSize=AUTO_Y,TextWrapped=true,TextYAlignment=Enum.TextYAlignment.Top,LayoutOrder=nextLO()})
+end
+local dvStatus,dvLog,dvMiss,dvWin,dvStat=dvLabel(TH.bone),dvLabel(TH.mute),dvLabel(TH.amb),dvLabel(TH.blue),dvLabel(TH.mute)
+reg(function()
+local dv=AP and AP.DV and AP.DV.parry
+if MOD.par.state~="ready"or not dv then
+dvStatus.Text="--";dvLog.Text="";dvMiss.Text="";dvWin.Text="";dvStat.Text=""
+return
+end
+local lb=dv.labels
+dvStatus.Text=tostring(lb.status.Text)
+dvLog.Text=tostring(lb.log.Text)
+dvMiss.Text=tostring(lb.miss.Text)
+dvWin.Text=tostring(lb.window.Text)
+dvStat.Text=tostring(lb.stat.Text)
+end)
 local c3=W.section(p,"Gun",false)
-W.slider(c3,"Sudut lock",10,180,5," °",K.pnum("gun.lockFov"))
-W.slider(c3,"Sudut silent aim",10,180,5," °",K.pnum("gun.silentFov"))
+W.slider(c3,"Sudut lock",10,180,5," Â°",K.pnum("gun.lockFov"))
+W.slider(c3,"Sudut silent aim",10,180,5," Â°",K.pnum("gun.silentFov"))
 W.toggle(c3,"Silent aim: pilih killer terdekat","Mati = killer yang paling dekat crosshair",K.pbool("gun.silentNear"))
 W.slider(c3,"Kehalusan lock",0.1,1,0.05,"",K.pnum("gun.lockSmooth"))
 W.slider(c3,"Toleransi auto fire",0.1,3,0.1," stud",K.pnum("gun.fireStuds"))
@@ -12814,7 +14264,7 @@ W.toggle(c4,"Sembunyikan UI skill check","Jarum, zona, dan tombol disembunyikan.
 W.toggle(c4,"Snap ke tengah zona","Anti lompat frame di FPS rendah",K.pbool("skill.frameSnap"))
 W.toggle(c4,"Tekan presisi sub-frame","Tunggu pas waktunya, ga dibulatin ke frame (nolong di FPS rendah)",K.pbool("skill.precise"))
 W.toggle(c4,"Buang Check yang nyangkut","Check yang jarumnya diam terlalu lama disembunyikan",K.pbool("skill.unstick"))
-W.slider(c4,"Geser titik tekan",-40,40,1," °",K.pnum("skill.offset"))
+W.slider(c4,"Geser titik tekan",-40,40,1," Â°",K.pnum("skill.offset"))
 local cr=W.section(p,"Cincin dan kerucut",false)
 W.toggle(cr,"Isi cincin","Isi tipis di dalam cincin kamu",K.pbool("ring.fill"))
 W.toggle(cr,"Riak saat killer masuk","Riak keluar dari cincin kalau killer dalam jangkauan",K.pbool("ring.ripple"))
@@ -12867,7 +14317,7 @@ W.toggle(c6,"Lock ke semua killer","Mati = lock cuma jalan kalau kamu Veil",K.pb
 W.toggle(c6,"Aim ke survivor",nil,K.pbool("veil.aim"))
 W.toggle(c6,"Assist (lead dan busur)",nil,K.pbool("veil.assist"))
 W.toggle(c6,"Silent aim spear (Veil)","Tombak dilempar ke survivor walau crosshair meleset, kamera tidak nempel. Hotkey End",K.pbool("veil.silent"))
-W.slider(c6,"Sudut silent aim",10,180,5," °",K.pnum("veil.silentFov"))
+W.slider(c6,"Sudut silent aim",10,180,5," Â°",K.pnum("veil.silentFov"))
 W.toggle(c6,"Auto lempar (eksperimen)","Kirim input lempar otomatis saat bidikan pas",K.pbool("veil.autoThrow"))
 W.toggle(c6,"Tombol LOCK di layar",nil,K.pbool("veil.button"))
 W.row(c6,"Mode lock","hold = tahan RMB atau tombol LOCK")
@@ -12876,7 +14326,7 @@ W.row(c6,"Bagian bidik",nil)
 W.seg(c6,{"auto","head","body"},K.pstr("veil.part",{"auto","head","body"}))
 W.row(c6,"Prioritas target",nil)
 W.seg(c6,{"cross","near","lowhp"},K.pstr("veil.priority",{"cross","near","lowhp"}))
-W.slider(c6,"Sudut dari crosshair",5,120,1," °",K.pnum("veil.fov"))
+W.slider(c6,"Sudut dari crosshair",5,120,1," Â°",K.pnum("veil.fov"))
 W.slider(c6,"Kehalusan lock",0.1,1,0.05,"",K.pnum("veil.smooth"))
 W.toggle(c6,"Tembus tembok","Target di balik tembok tetap dikunci dan dilempar (spear tembus kalau ditahan penuh). Garis ungu = tembus",K.pbool("veil.wallPass"))
 W.toggle(c6,"Lock tahan walau ketutup","Target yang dikunci ketutup tembok atau objek: lock tidak lepas, kamera tetap ngikut, auto lempar nahan",K.pbool("veil.holdBlocked"))
@@ -12926,8 +14376,8 @@ local cs=W.stack(p)
 do
 local setObj=W.chipRow(cs,"Di ESP sekarang",function()
 local s=V.esp
-if not s then return"menunggu modul…"end
-return string.format("%d pemain · %d gen · %d pallet · %d hook · %d exit · %d trap",s.players,s.gens,s.pallets,s.hooks,s.exits,s.traps)
+if not s then return"menunggu modulâ€¦"end
+return string.format("%d pemain Â· %d gen Â· %d pallet Â· %d hook Â· %d exit Â· %d trap",s.players,s.gens,s.pallets,s.hooks,s.exits,s.traps)
 end)
 reg(function()
 local s=V.esp
@@ -13121,7 +14571,7 @@ local stl=label(box,"",12,TH.bone,FB,{Size=UDim2.new(1,0,0,0),AutomaticSize=AUTO
 reg(function()
 local stg=K.abStage()
 setBar(stg/4*100,stg>0 and TH.amb or TH.mute)
-stl.Text=(S.ab.mode==0)and"Auto boost mati"or("Tahap "..stg.." dari 4 · "..K.abName())
+stl.Text=(S.ab.mode==0)and"Auto boost mati"or("Tahap "..stg.." dari 4 Â· "..K.abName())
 end)
 end
 W.slider(ca,"Target FPS",30,240,5,"",function()return S.ab.target end,
@@ -13194,13 +14644,13 @@ end
 reg(function()
 for id,b in pairs(chips)do
 if id=="parry"then
-b.Text=capturing and"tekan tombol…"or((CFG13 and CFG13.ToggleKey and CFG13.ToggleKey.Name)or"--")
+b.Text=capturing and"tekan tombolâ€¦"or((CFG13 and CFG13.ToggleKey and CFG13.ToggleKey.Name)or"--")
 else
-b.Text=(BIND.id==id)and"tekan tombol…"or S.hk[id]
+b.Text=(BIND.id==id)and"tekan tombolâ€¦"or S.hk[id]
 end
 end
 end)
-local hint=label(c2,"Ketuk tombol lalu tekan tombol baru. Tambahan Distrik Pembantai: F11 tebak killer · F12 tembus tembok/tanah · Home turun ke bawah sambil jalan · PageUp hilang dari player lain",11,TH.mute,FS,
+local hint=label(c2,"Ketuk tombol lalu tekan tombol baru. Tambahan Distrik Pembantai: F11 tebak killer Â· F12 tembus tembok/tanah Â· Home turun ke bawah sambil jalan Â· PageUp hilang dari player lain",11,TH.mute,FS,
 {Size=UDim2.new(1,0,0,0),AutomaticSize=AUTO_Y,TextWrapped=true,LayoutOrder=nextLO()})
 padd(hint,8,0,10,0)
 end
@@ -13254,7 +14704,7 @@ end,1,true},
 })
 W.btnRow(p,{{"Matikan semua dan tutup","dng",K.shutdownAll,1,true}})
 local c5=W.card(p)
-W.row(c5,"Violence Distric v"..VERSION,"By Copycat · Survivor, Killer, ESP, dan anti-lag Nono dikendalikan dari hub ini",false,0)
+W.row(c5,"Violence Distric v"..VERSION,"By Copycat Â· Survivor, Killer, ESP, dan anti-lag Nono dikendalikan dari hub ini",false,0)
 end
 BT="cfg"
 do
@@ -13263,7 +14713,7 @@ W.heading(p,"Opsi lain (belum punya tampilan sendiri)")
 local st={q="",mode=1,cap=30,tok=0}
 local top=W.card(p)
 local hold=new("Frame",{Size=UDim2.new(1,0,0,52),BackgroundTransparency=1,LayoutOrder=nextLO()},top)
-local box=new("TextBox",{Position=UDim2.fromOffset(0,8),Size=UDim2.new(1,0,0,36),PlaceholderText="cari opsi: range, aim, esp, veil…",
+local box=new("TextBox",{Position=UDim2.fromOffset(0,8),Size=UDim2.new(1,0,0,36),PlaceholderText="cari opsi: range, aim, esp, veilâ€¦",
 Text="",ClearTextOnFocus=false,Font=FS,TextSize=13,TextColor3=TH.bone,PlaceholderColor3=TH.mute,
 BackgroundColor3=Color3.fromRGB(8,6,16),BackgroundTransparency=0.35,BorderSizePixel=0,
 TextXAlignment=Enum.TextXAlignment.Left,ClipsDescendants=true},hold)
@@ -13312,9 +14762,9 @@ end
 end)
 BT=oldBT
 if not ok then log("Opsi: "..tostring(err):sub(1,80),"err")end
-info.Text=string.format("%d opsi cocok · tampil %d",total,shown)
+info.Text=string.format("%d opsi cocok Â· tampil %d",total,shown)
 more.Visible=total>shown
-more.Text=string.format("Tampilkan lebih banyak (+30) · sisa %d",total-shown)
+more.Text=string.format("Tampilkan lebih banyak (+30) Â· sisa %d",total-shown)
 end
 track(box:GetPropertyChangedSignal("Text"):Connect(function()
 st.tok=st.tok+1
@@ -13991,7 +15441,7 @@ local best=ranked[1]
 bestName=best.name
 conf=math.floor(best.share*100+0.5)
 why=table.concat(best.who,", ")
-if not anyAllow then conf=math.min(conf,30);why="tidak ada yang allow killer · "..why end
+if not anyAllow then conf=math.min(conf,30);why="tidak ada yang allow killer Â· "..why end
 conf=math.clamp(conf,5,95)
 else
 local freq={}
@@ -14015,16 +15465,16 @@ for i=1,math.min(3,#ranked)do
 parts[#parts+1]=string.format("%s %d%%",ranked[i].name,math.floor(ranked[i].share*100+0.5))
 end
 if unknown>0.005 and #cands>0 then parts[#parts+1]=string.format("belum pilih %d%%",math.floor(unknown*100+0.5))end
-return bestName,conf,why,#cands,kc,table.concat(parts," · "),cur
+return bestName,conf,why,#cands,kc,table.concat(parts," Â· "),cur
 end
 function XDP.guess(manual)
 local name,conf,why,cand,kc,dist,cur=XDP.predictNext()
 if not XDP.liveNow then XDP.preGuess=name end
-local msg=string.format("Tebakan killer berikutnya: %s (%d%%)%s",name,conf,(cand>0 and string.format(" · kandidat %d",cand) or " · tanpa kandidat jelas"))
+local msg=string.format("Tebakan killer berikutnya: %s (%d%%)%s",name,conf,(cand>0 and string.format(" Â· kandidat %d",cand) or " Â· tanpa kandidat jelas"))
 XDP.lastGuess=name;XDP.lastGuessAt=os.clock()
 if manual then
 local extra=(dist~=""and(" | "..dist)or"")..(cur and(" | killer ronde ini: "..cur)or"")
-say("ok",msg.." — "..why..extra)
+say("ok",msg.." â€” "..why..extra)
 end
 local now=os.clock()
 if XDP.autoGuess and conf>=78 and (XDP.lastNotify~=msg or now-XDP.lastNotifyAt>30) then
@@ -14202,7 +15652,7 @@ if S.mini then K.setMini(true)end
 function K.toggleHub()
 if MINI then K.setMini(false);K.setOpen(true)else K.setOpen(not OPEN)end
 end
-log("Memuat anti-lag dan Violence Distric…")
+log("Memuat anti-lag dan Violence Districâ€¦")
 K.loadMod("lag")
 K.loadMod("par")
 task.spawn(function()
@@ -14230,4 +15680,4 @@ for _,r in ipairs((OPEN)and REF or REFC)do runR(r)end
 if tick%8==0 and DIRTY and S.autosave then K.saveNow()end
 end
 end)
-print("[DP v"..VERSION.."] ESP adaptif + anti-lag + hub UI + killer/noclip/stealth | "..S.hk.hub.." = hub · F11 tebak · F12 tembus · Home turun · PageUp hilang")
+print("[DP v"..VERSION.."] ESP adaptif + anti-lag + hub UI + killer/noclip/stealth | "..S.hk.hub.." = hub Â· F11 tebak Â· F12 tembus Â· Home turun Â· PageUp hilang")
