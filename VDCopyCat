@@ -146,6 +146,7 @@ frameSnap=true,
 snapFrames=1.5,
 precise=true,
 lateBias=2,
+freeze=true,
 scourge=true,
 },
 trap={
@@ -5370,7 +5371,8 @@ resultN=0,tuneDelta={},tierFail={},ladder=nil,probed=false,actBtn=nil,
 pressTier=nil,pressRung=0,echoFor=nil,
 gameFns={},gameScanAt=-10,
 snapAt=nil,snapDelta=nil,
-syncTier={game=true,down=true,btn=true,owner=true,all=true},
+syncTier={game=true,down=true,btn=true,owner=true,all=true,trap=true},
+paused={},
 }
 function Skill.seedOmega(info)
 if type(info)~="string"then return nil end
@@ -5674,12 +5676,14 @@ if not gameFnLive(f)then ok0=false break end
 end
 if ok0 and not force then return end
 local now=os.clock()
-if now-Skill.gameScanAt<2.5 then return end
+if now-Skill.gameScanAt<((#Skill.gameFns==0)and 0.8 or 2.5)then return end
 Skill.gameScanAt=now
 if not(getgc and debug and debug.info)then return end
 if Skill.gameScanBusy and now-(Skill.gameScanBusyAt or 0)<15 then return end
 Skill.gameScanBusy,Skill.gameScanBusyAt=true,now
-local okg,list=pcall(getgc,false)
+local okg,list
+if filtergc then okg,list=pcall(filtergc,"function",{Name="handleSkillCheck",IgnoreExecutor=true},false)end
+if not okg or type(list)~="table"or #list==0 then okg,list=pcall(getgc,false)end
 if not okg or type(list)~="table"then
 Skill.gameScanBusy=false
 return
@@ -5752,6 +5756,24 @@ return ok,ok and"firesignal MouseButton1Down (semua handler)"or"firesignal error
 end
 local function sendTier(tier,raw)
 if tier=="game"then return fireGameHandlers()end
+if tier=="trap"then
+local function trapOwner(nm)return nm:lower():find("trapclient",1,true)~=nil end
+local kind,v=parseBind(raw)
+if not kind then return false,"bind ga dikenal: "..tostring(raw)end
+if not getconnections then return false,"getconnections ga ada"end
+local obj=newInput(kind,v)
+local n,total=fireHandlers(UIS.InputBegan,obj,trapOwner)
+if n==0 then
+pcall(function()obj.__be:Destroy()end)
+return false,string.format("trap: handler TrapClient ga ketemu (0/%d)",total)
+end
+task.delay(0.06,function()
+setState(obj,Enum.UserInputState.End)
+fireHandlers(UIS.InputEnded,obj,trapOwner)
+task.delay(0.05,function()pcall(function()obj.__be:Destroy()end)end)
+end)
+return true,string.format("trap %d/%d handler",n,total)
+end
 if tier=="down"then return fireActionDown()end
 if tier=="btn"then return fireBtn()end
 if tier=="tap"or tier=="click"then
@@ -5786,13 +5808,18 @@ if VIM and act then add("click");add("tap")end
 end
 if getconnections and CFG.skill.allowAll then add("all")end
 if Skill.kind=="trap"then
--- check jebakan dibaca TrapClient: PC lewat InputBegan (vim/all), mobile lewat tombol action
+-- jebakan dibaca TrapClient lewat InputBegan: handler sinkron dulu (rotasi bisa dikunci), vim (async) terakhir
 local out={}
+if not isMobile()then
+out[1]="trap"
+if indexOf(list,"all")then out[#out+1]="all"end
+if indexOf(list,"vim")then out[#out+1]="vim"end
+else
 for _,t in ipairs(list)do
-if t=="vim"or t=="all"then out[#out+1]=t
-elseif isMobile()and(t=="down"or t=="btn"or t=="tap"or t=="click")then out[#out+1]=t end
+if t=="vim"or t=="all"or t=="down"or t=="btn"or t=="tap"or t=="click"then out[#out+1]=t end
 end
-if#out>0 then list=out end
+end
+if #out>0 then list=out end
 end
 local first=Skill.tierName
 local at=first and indexOf(list,first)
@@ -5824,7 +5851,7 @@ local t=Skill.tierName or(Skill.ladder and Skill.ladder[1])or"?"
 local base=CFG.skill.latency+(VIM_RUNG[t]and frame or 0)
 return base+(Skill.tuneDelta[tuneKey(t)]or 0)
 end
-local function pressLadder()
+function Skill.pressCore(froze)
 local raw=getBind("kb_skillcheck","Space")
 local list=Skill.ladder or buildLadder()
 Skill.ladder=nil
@@ -5837,20 +5864,25 @@ local first=list[1]
 for idx,tier in ipairs(list)do
 local n0=Skill.resultN
 local ln0=Skill.cur and Skill.cur.line
-if idx==1 then Skill.snap(tier)end
+if not froze then Skill.snap(tier)end
 Skill.pressClock,Skill.pressTier,Skill.pressRung=os.clock(),tier,idx
 local ok,how=sendTier(tier,raw)
 log("SKILL",string.format("rung %d/%d %s: %s",idx,#list,tier,tostring(how)))
 if ok then
 local win=VIM_RUNG[tier]and CFG.skill.verifyVim or CFG.skill.verifySync
-local deadline=os.clock()+math.max(win,Net.frameDt*3.5,(tier=="game")and 0.35 or 0)
+local deadline=os.clock()+math.max(win,Net.frameDt*3.5,(tier=="game")and 0.35 or 0,froze and 0.3 or 0)
 local prev,still,frozen=(ln0 and ln0.Parent)and ln0.Rotation or nil,0,false
 while alive()and Skill.resultN==n0 and os.clock()<deadline do
 RunService.Heartbeat:Wait()
 if ln0 and ln0.Parent then
 local rr=ln0.Rotation
+if froze then
+local pc=ln0.Parent
+if math.abs(rr-(Skill.frozenTo or rr))>1 or(pc:IsA("GuiObject")and not pc.Visible)then still=2 else still=0 end
+else
 if prev and math.abs(angDiff(rr,prev))<0.001 then still=still+1 else still=0 end
 prev=rr
+end
 if still>=2 then
 frozen=true
 break
@@ -5873,6 +5905,17 @@ log("SKILL","rung "..first.." gagal 3x berturut-turut -> dilepas dari kunci")
 end
 log("SKILL","semua rung ga ngasilin hasil di check ini")
 return nil
+end
+local function pressLadder()
+local froze=Skill.kind~="trap"and Skill.freeze()
+if froze then log("SKILL","jarum dikunci di tengah zona perfect (tween di-pause)")end
+local ok,r=pcall(Skill.pressCore,froze)
+if froze then Skill.thaw()end
+if not ok then
+log("SKILL","pressLadder error: "..tostring(r))
+return nil
+end
+return r
 end
 local function skillProbe()
 local pg=LP:FindFirstChildOfClass("PlayerGui")
@@ -5967,26 +6010,92 @@ if k=="trap"then return CFG.trap.enabled==true end
 if k=="scourge"then return CFG.skill.enabled==true and CFG.skill.scourge==true end
 return CFG.skill.enabled==true
 end
+function Skill.curGoal(c)
+if Skill.kind=="trap"then
+local p=c.line and c.line.Parent
+local tg=p and trapGoalOf(p)
+if tg then return tg end
+end
+return c.goal
+end
+function Skill.zoneCenter()return(CFG.skill.zoneLo+CFG.skill.zoneHi)/2 end
 function Skill.snap(tier)
 local C=CFG.skill
 local c=Skill.cur
-if not(C.frameSnap and Skill.syncTier[tier]and c and c.line and c.line.Parent and c.goal and c.goal.Parent)then return end
-local w=c.w or 0
-if math.abs(w)<20 then return end
-local dir=(w>=0)and 1 or-1
-local frame=math.clamp(Net.frameDt,1/120,1/15)
-local target=c.goal.Rotation+zoneMid()
-local delta=angDiff(target,c.line.Rotation)*dir
-local span=math.abs(w)*frame
-local back=0
-if Skill.hitchAt and os.clock()-Skill.hitchAt<0.25 then back=Skill.hitchBack or 0 end
-Skill.hitchAt=nil
-if delta<-(span+back) or delta>span*C.snapFrames+math.abs(w)*0.03 or math.abs(delta)<0.4 then return end
-local okS=pcall(function()c.line.Rotation=target end)
-if okS then
-Skill.snapAt,Skill.snapDelta=os.clock(),delta
-log("SKILL",string.format("frame-snap %+.1f deg ke tengah zona (fps~%.0f)",delta,1/frame))
+if not(C.frameSnap and Skill.syncTier[tier]and c and c.line and c.line.Parent)then return end
+local g=Skill.curGoal(c)
+if not(g and g.Parent)then return end
+local target=g.Rotation+Skill.zoneCenter()
+local old=c.line.Rotation
+if math.abs(old-target)<0.4 then return end
+local dir=((c.w or 0)>=0)and 1 or-1
+if pcall(function()c.line.Rotation=target end)then
+Skill.snapAt,Skill.snapDelta=os.clock(),(target-old)*dir
+log("SKILL",string.format("snap %+.1f deg ke tengah zona (sinkron, tier %s)",(target-old)*dir,tostring(tier)))
 end
+end
+function Skill.collectTweens()
+local out={}
+if not(debug and debug.getupvalues)then return out end
+local function scan(f)
+local ok,us=pcall(debug.getupvalues,f)
+if not ok or type(us)~="table"then return end
+for _,v in pairs(us)do
+if typeof(v)=="Instance"and v:IsA("Tween")then out[#out+1]=v end
+end
+end
+for _,f in ipairs(Skill.gameFns)do
+if gameFnLive(f)then scan(f)end
+end
+local act=findActionButton()
+if act and getconnections then
+local ok,conns=pcall(getconnections,act.MouseButton1Down)
+if ok and conns then
+for _,cn in ipairs(conns)do
+local okf,f=pcall(function()return cn.Function end)
+if okf and type(f)=="function"and not isOurs(f)and(ownerOf(f)or""):lower():find("skillcheck",1,true)then scan(f)end
+end
+end
+end
+return out
+end
+function Skill.canForce()
+local C=CFG.skill
+if C.freeze and Skill.kind~="trap"and #Skill.collectTweens()>0 then return true end
+local first=(Skill.ladder or{})[1]
+return C.frameSnap==true and Skill.syncTier[first]==true
+end
+function Skill.freeze()
+local C=CFG.skill
+local c=Skill.cur
+if not(C.freeze and c and c.line and c.line.Parent)then return false end
+local g=Skill.curGoal(c)
+if not(g and g.Parent)then return false end
+local n=0
+for _,tw in ipairs(Skill.collectTweens())do
+local ok=pcall(function()
+if tw.PlaybackState==Enum.PlaybackState.Playing then tw:Pause()end
+end)
+if ok then
+Skill.paused[#Skill.paused+1]=tw
+n=n+1
+end
+end
+if n==0 then return false end
+local target=g.Rotation+Skill.zoneCenter()
+pcall(function()c.line.Rotation=target end)
+Skill.frozenTo=target
+return true
+end
+function Skill.thaw()
+for i=#Skill.paused,1,-1 do
+local tw=Skill.paused[i]
+Skill.paused[i]=nil
+pcall(function()
+if tw.PlaybackState==Enum.PlaybackState.Paused then tw:Play()end
+end)
+end
+Skill.frozenTo=nil
 end
 log("SKILL","fix7: tekan susulan saat hitch/lag spike aktif")
 local function slope(samples)
@@ -6051,6 +6160,7 @@ if cur~=act then
 act,samples,lastRot,lastRem,lastRemAt=cur,{},nil,nil,nil
 Skill.cur={line=cur.line,goal=cur.goal,w=0}
 Skill.lastGoal,Skill.lastGoalRot=cur.goal,cur.goal.Rotation
+Skill.force=Skill.canForce()
 local kids={}
 for _,c in ipairs(cur.goal:GetChildren())do kids[#kids+1]=c.ClassName..":"..c.Name end
 log("SKILL",string.format("check muncul %.2fs setelah event (tune=%.0fms) goal anak={%s}",
@@ -6096,9 +6206,11 @@ hitch=true
 Skill.hitchBack,Skill.hitchAt=past+4,os.clock()
 end
 end
+local ahead=(zone-act.line.Rotation)*dir
+local lead=math.abs(w)*frame*1.25+1.5
 local T=rem/math.abs(w)
 local tune=curTune(frame)
-if CFG.skill.precise and not overshoot and T>tune and T<=tune+frame*1.5 then
+if CFG.skill.precise and not Skill.force and not overshoot and T>tune and T<=tune+frame*1.5 then
 -- jarum bakal lewat titik tekan sebelum frame berikutnya: tunggu pas waktunya (sub-frame) biar waktu tekan
 -- ga dibulatin ke frame (di 30 fps 1 frame = ~9 derajat)
 local dl=now+(T-tune)
@@ -6108,7 +6220,7 @@ Skill.spunAt,Skill.spunErr=os.clock(),(os.clock()-dl)*math.abs(w)*dir
 T=tune
 end
 end
-if overshoot or hitch or T<=tune+frame*0.5 then
+if overshoot or hitch or T<=tune+frame*0.5 or(Skill.force and ahead>-200 and ahead<=lead)then
 Skill.retried=false
 log("SKILL",string.format("%s sisa=%.1f deg (%.0f ms) kecepatan=%.0f deg/s fps~%.0f sample=%d",
 hitch and string.format("TEKAN susulan (hitch %.0f ms, jarum lewat %.0f deg)",(now-lastRemAt)*1000,360-rem)
@@ -6157,7 +6269,7 @@ Skill.hist=Skill.hist or{}
 Skill.hist[#Skill.hist+1]=string.format("[%.0f] %s:%s err=%+.1f deg (%+.0f ms) rung=%s fps=%.0f %s",os.clock()%1000,
 tostring(args[1]),tostring(args[2]),err,errT*1000,tostring(Skill.pressTier),1/Net.frameDt,mine and"skrip"or"MANUAL")
 if#Skill.hist>12 then table.remove(Skill.hist,1)end
-if mine and CFG.skill.learn and math.abs(errT)<0.25 and Skill.pressRung==1 then
+if mine and CFG.skill.learn and not Skill.force and math.abs(errT)<0.25 and Skill.pressRung==1 then
 local k=tuneKey(Skill.pressTier or"?")
 Skill.tuneDelta[k]=math.clamp((Skill.tuneDelta[k]or 0)+0.5*errT,-0.08,0.25)
 end
