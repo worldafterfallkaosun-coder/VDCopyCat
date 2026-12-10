@@ -423,7 +423,11 @@ local rel=ENV.DP_LOGREL
 if rel and not rel(tag,msg)then return end
 local line=string.format("[%.1f] %s %s",os.clock()%1000,tag,tostring(msg))
 LOG[#LOG+1]=line
-if#LOG>260 then table.remove(LOG,1)end
+local nL=#LOG
+if nL>320 then
+table.move(LOG,nL-259,nL,1)
+for i=nL,261,-1 do LOG[i]=nil end
+end
 logDirty=true
 if not inHook and ENV.DP_PRINT then print("[DP3] "..line)end
 end
@@ -3635,7 +3639,7 @@ end
 local SL={t=-1,list={}}
 local function survivors()
 local now=os.clock()
-if now-SL.t<0.008 then return SL.list end
+if now-SL.t<0.03 then return SL.list end
 local out={}
 for _,p in ipairs(Players:GetPlayers())do
 local ch=p.Character
@@ -4810,6 +4814,7 @@ if cand then task.defer(trackSpear,d)end
 end
 keep(Workspace.DescendantAdded:Connect(onAdded))
 local function trackerStep()
+if next(TR)==nil then V.warnT=nil return end
 local now=os.clock()
 local me=myRoot()
 local maxLife=(V.math.maxLife or 5)+1
@@ -7271,7 +7276,7 @@ end
 function E.bodyKick()
 local B=E.body
 local now=os.clock()
-if B.busy or now-B.at<CFG.esp.scanBody then return end
+if B.busy or now-B.at<(B.every or CFG.esp.scanBody)then return end
 B.busy,B.at=true,now
 task.spawn(function()
 local list,n={},0
@@ -7283,6 +7288,7 @@ if n%3000==0 then task.wait()end
 end
 end)
 B.list,B.busy=list,false
+B.every=(#list>0)and CFG.esp.scanBody or math.min(20,(B.every or CFG.esp.scanBody)*1.5)
 end)
 end
 function E.coveredHook(d)
@@ -7535,7 +7541,7 @@ log("ESP",string.format("objek: %s | via tag %d, folder %d, body %d, nama %d",si
 end
 if on.hook and n.hook==0 then
 E.hookZeroAt=E.hookZeroAt or now
-if now-E.hookZeroAt>8 and now-(E.hookDiagAt or-100)>45 then E.hookDiag()end
+if now-E.hookZeroAt>8 and now-(E.hookDiagAt or-100)>240 then E.hookDiag()end
 elseif n.hook>0 then
 E.hookZeroAt=nil
 end
@@ -11953,18 +11959,18 @@ task.spawn(function()
 local ok,list=pcall(getgc,true)
 if ok and type(list)=="table"then
 for i=1,#list do
+if CFGT.lagcfg then break end
 local t=list[i]
-if type(t)=="table"then
-pcall(function()
-if not CFGT.lagcfg and rawget(t,"playerLODDist")~=nil and rawget(t,"fpsLowThreshold")~=nil then
+if type(t)=="table"and rawget(t,"playerLODDist")~=nil and rawget(t,"fpsLowThreshold")~=nil then
 CFGT.lagcfg=t
-end
-end)
+break
 end
 if i%4000==0 then task.wait()end
 end
 end
+list=nil
 SCAN.busy,SCAN.last=false,os.clock()
+if CFGT.lagcfg then SCAN.every=6 else SCAN.every=math.min(90,(SCAN.every or 6)*1.7)end
 end)
 end
 function K.hideNono()
@@ -12991,7 +12997,7 @@ off=function()return K.cpStop()end,
 function K.lodTick()
 if MOD.lag.state~="ready"then return end
 if not CFGT.lagcfg then
-if CAP.getgc and not SCAN.busy and os.clock()-SCAN.last>6 then K.scanAsync()end
+if CAP.getgc and not SCAN.busy and os.clock()-SCAN.last>(SCAN.every or 6)then K.scanAsync()end
 return
 end
 if CFGT.lagcfg.playerLODDist~=S.bst.lod then CFGT.lagcfg.playerLODDist=S.bst.lod end
