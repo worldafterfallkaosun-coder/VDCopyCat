@@ -195,7 +195,7 @@ objMax=40,
 updateHz=12,
 cullView=true,
 card=true,
-cardAlpha=0.15,
+cardAlpha=0.45,
 hpColor=true,
 pulseLock=true,
 outlineFade=true,
@@ -4597,18 +4597,10 @@ hud.ring=ring
 local marker=mk("Frame",{AnchorPoint=V2(0.5,0.5),Size=U.fromOffset(26,26),BackgroundTransparency=1,Visible=false},gui)
 corner(marker,UDim.new(1,0))
 hud.mst=stroke(marker,HC.ready,2,0.05)
-local halo=mk("Frame",{AnchorPoint=V2(0.5,0.5),Position=U.fromScale(0.5,0.5),Size=U.new(1,7,1,7),BackgroundTransparency=1,BorderSizePixel=0},marker)
-corner(halo,UDim.new(1,0))
-stroke(halo,RIM,2,0.35)
 hud.dot=mk("Frame",{AnchorPoint=V2(0.5,0.5),Position=U.fromScale(0.5,0.5),Size=U.fromOffset(6,6),BackgroundColor3=HC.ready,BorderSizePixel=0},marker)
 corner(hud.dot,UDim.new(1,0))
-local tag=mk("Frame",{Position=U.fromOffset(32,-8),Size=U.fromOffset(158,36),BackgroundColor3=HC.card,BackgroundTransparency=0.2,BorderSizePixel=0},marker)
-corner(tag,UDim.new(0,8))
-studify(tag,8)
-hud.tagBar=mk("Frame",{Position=U.fromOffset(6,6),Size=U.new(0,3,1,-12),BackgroundColor3=HC.ready,BorderSizePixel=0},tag)
-corner(hud.tagBar,UDim.new(1,0))
-hud.mname=mk("TextLabel",{BackgroundTransparency=1,Position=U.fromOffset(16,3),Size=U.new(1,-20,0,16),Font=Enum.Font.GothamBold,TextSize=12,TextColor3=HC.white,TextXAlignment=Enum.TextXAlignment.Left,Text=""},tag)
-hud.minfo=mk("TextLabel",{BackgroundTransparency=1,Position=U.fromOffset(16,19),Size=U.new(1,-20,0,14),Font=Enum.Font.GothamMedium,TextSize=11,TextColor3=HC.mute,TextXAlignment=Enum.TextXAlignment.Left,Text=""},tag)
+-- label satu baris tanpa kartu/gradient/stroke: nama · jarak · status (tipis, di samping reticle, ga nutupin target)
+hud.mline=mk("TextLabel",{Position=U.fromOffset(30,6),Size=U.fromOffset(170,14),BackgroundTransparency=1,Font=Enum.Font.GothamMedium,TextSize=11,TextColor3=HC.ready,TextStrokeColor3=RIM,TextStrokeTransparency=0.3,TextXAlignment=Enum.TextXAlignment.Left,TextTruncate=Enum.TextTruncate.AtEnd,Text=""},marker)
 hud.marker=marker
 -- kartu cooldown spear (bawah tengah)
 local card=mk("Frame",{AnchorPoint=V2(0.5,0),Position=U.new(0.5,0,0.86,0),Size=U.fromOffset(220,46),BackgroundColor3=HC.card,BackgroundTransparency=0.15,BorderSizePixel=0,Visible=false},gui)
@@ -5103,20 +5095,15 @@ if hud.mCol~=col then
 hud.mCol=col
 hud.mst.Color=col
 hud.dot.BackgroundColor3=col
-hud.tagBar.BackgroundColor3=col
+hud.mline.TextColor3=col
 end
 local nm=best.k.player.DisplayName
-if hud.mnameT~=nm then
-hud.mnameT=nm
-hud.mname.Text=nm
-end
 local st=best.blocked and"KETUTUP"or((not best.reach)and"JAUH"or(best.wall and"TEMBUS"or(V.isVeil and(ready and"SIAP"or"CD")or"")))
 local d=math.floor(best.dist+0.5)
-local fl=tonumber(best.flight)or 0
-local key=tostring(d).."|"..math.floor(fl*20+0.5).."|"..st.."|"..tostring(best.kind)
+local key=nm.."|"..d.."|"..st
 if hud.minfoKey~=key then
 hud.minfoKey=key
-hud.minfo.Text=string.format("%s  %dst  %.2fs  %s",tostring(best.kind),d,fl,st)
+hud.mline.Text=st~=""and string.format("%s \u{b7} %dst \u{b7} %s",nm,d,st)or string.format("%s \u{b7} %dst",nm,d)
 end
 else
 hideArc()
@@ -6973,31 +6960,6 @@ card.Parent=bb
 local cr=Instance.new("UICorner")
 cr.CornerRadius=UDim.new(0,8)
 cr.Parent=card
-local gr=Instance.new("UIGradient")
-gr.Rotation=90
-gr.Color=ColorSequence.new(WHITE,Color3.new(0.75,0.75,0.78))
-gr.Parent=card
-local sk=Instance.new("UIStroke")
-sk.Thickness=2
-sk.Transparency=0
-sk.Color=Color3.fromRGB(4,6,14)
-sk.ApplyStrokeMode=Enum.ApplyStrokeMode.Border
-sk.Parent=card
-local sheen=Instance.new("Frame")
-sheen.Name="sheen"
-sheen.Position=UDim2.fromOffset(3,2)
-sheen.Size=UDim2.new(1,-6,0.4,0)
-sheen.BackgroundColor3=WHITE
-sheen.BorderSizePixel=0
-sheen.ZIndex=2
-sheen.Parent=card
-local shc=Instance.new("UICorner")
-shc.CornerRadius=UDim.new(0,5)
-shc.Parent=sheen
-local shg=Instance.new("UIGradient")
-shg.Rotation=90
-shg.Transparency=NumberSequence.new({NumberSequenceKeypoint.new(0,0.64),NumberSequenceKeypoint.new(1,0.97)})
-shg.Parent=sheen
 local acc=Instance.new("Frame")
 acc.Name="acc"
 acc.AnchorPoint=Vector2.new(0,0.5)
@@ -7050,12 +7012,6 @@ back.Parent=card
 local bc=Instance.new("UICorner")
 bc.CornerRadius=UDim.new(1,0)
 bc.Parent=back
-local bst=Instance.new("UIStroke")
-bst.Thickness=1.5
-bst.Transparency=0
-bst.Color=Color3.fromRGB(4,6,14)
-bst.ApplyStrokeMode=Enum.ApplyStrokeMode.Border
-bst.Parent=back
 local fill=Instance.new("Frame")
 fill.Size=UDim2.fromScale(0,1)
 fill.BorderSizePixel=0
@@ -7065,7 +7021,7 @@ local fc=Instance.new("UICorner")
 fc.CornerRadius=UDim.new(1,0)
 fc.Parent=fill
 bb.Parent=f
-u={bb=bb,card=card,stroke=sk,lbl=l,sub=s,bar=back,fill=fill,acc=acc,sheen=sheen,barStroke=bst}
+u={bb=bb,card=card,lbl=l,sub=s,bar=back,fill=fill,acc=acc}
 end
 u.bb.StudsOffsetWorldSpace=Vector3.new(0,e.kind=="player"and 3.4 or 2.2,0)
 u.bb.Adornee=e.adornee
@@ -7650,9 +7606,14 @@ else
 text=title
 local sp={}
 if distTxt then sp[#sp+1]=distTxt end
-if sub then sp[#sp+1]="HP "..sub end
+if sub and not(isPlayer and C.bars and frac~=nil)then sp[#sp+1]="HP "..sub end
+if isPlayer then
+-- pemain: satu baris (nama · jarak), HP cukup dari bar -> kartu pendek & ga nutupin
+if#sp>0 then text=(text~=""and(text.." · ")or"")..table.concat(sp," · ")end
+else
 subTxt=table.concat(sp," · ")
 if text==""then text,subTxt=subTxt,""end
+end
 end
 end
 local fade=math.floor(clamp((dist-60)/240,0,0.4)*10+0.5)/10
@@ -7667,7 +7628,7 @@ u.bb.Enabled=enabled
 end
 if enabled then
 local cardOn=C.card~=false
-local sz=(mode=="mini")and 11 or 12
+local sz=(mode=="mini"or isPlayer)and 11 or 12
 if e.cText~=text or e.cSubTxt~=subTxt or e.cBarV~=showBar or e.cSize~=sz then
 e.cText,e.cSubTxt,e.cBarV,e.cSize=text,subTxt,showBar,sz
 u.lbl.Text=text
@@ -7695,18 +7656,12 @@ u.lbl.TextTransparency=fade
 u.sub.TextTransparency=fade
 if cardOn then
 u.card.BackgroundTransparency=math.min(1,ca+fade*0.5)
-u.stroke.Transparency=math.min(1,fade)
 u.acc.BackgroundTransparency=math.min(1,fade)
-u.sheen.BackgroundTransparency=math.min(1,fade)
-u.barStroke.Transparency=math.min(1,fade)
 u.lbl.TextStrokeTransparency=1
 u.sub.TextStrokeTransparency=1
 else
 u.card.BackgroundTransparency=1
-u.stroke.Transparency=1
 u.acc.BackgroundTransparency=1
-u.sheen.BackgroundTransparency=1
-u.barStroke.Transparency=1
 u.lbl.TextStrokeTransparency=0.2+fade*0.8
 u.sub.TextStrokeTransparency=0.3+fade*0.7
 end
@@ -8890,6 +8845,7 @@ end
 if not ok then return false,"tombol attack ga bisa ditekan"end
 task.delay(hold,function()
 if not alive()then return end
+if firesignal then pcall(firesignal,b.MouseButton1Up)end
 local obj=newInput("touch")
 setState(obj,Enum.UserInputState.End)
 fireHandlers(UIS.InputEnded,obj,ownerFilter)
@@ -8952,7 +8908,7 @@ if now<KS.busyUntil then return end
 local list=KS.tiers
 if not list or#list==0 then
 list=buildTiers()
-KS.tiers,KS.tierI=list,1
+KS.tiers,KS.tierI=list,table.find(list,KS.good)or 1
 end
 if#list==0 then
 KS.pause=now+10
@@ -8969,7 +8925,9 @@ local b=attackButton()
 if b then ok,how=tapBtn(b,hold)else ok,how=false,"tombol attack ga ketemu"end
 elseif tier=="m1"then
 local kd,vv=parseBind(raw)
-if kd=="mouse"and vv==0 and type(mouse1press)=="function"and type(mouse1release)=="function"then
+if type(isrbxactive)=="function"and not isrbxactive()then
+ok,how=false,"m1: window game ga fokus"
+elseif kd=="mouse"and vv==0 and type(mouse1press)=="function"and type(mouse1release)=="function"then
 local okp=pcall(mouse1press)
 if okp then
 task.delay(hold,function()pcall(mouse1release)end)
@@ -8989,28 +8947,32 @@ KS.busyUntil=now+hold+0.05
 KS.swings=KS.swings+1
 if not ok then
 log("HIT",string.format("%s gagal: %s",tier,tostring(how)))
-KS.fails=KS.fails+3
+KS.fails,KS.failSince=99,0
 else
-task.delay(0.45,function()
+task.delay(0.6,function()
 if not alive()then return end
 if KS.lastAnim>=now then
-KS.fails=0
-KS.cycles=0
+KS.fails,KS.cycles,KS.failSince=0,0,nil
+KS.good=tier
 elseif KS.animConn or KS.tagConn then
 KS.fails=KS.fails+1
+KS.failSince=KS.failSince or now
 end
 end)
 end
-if KS.fails>=4 then
-KS.fails=0
+-- cara yang sudah terbukti diberi waktu lebih lama supaya cooldown serang tidak dianggap gagal
+local patience=KS.good==tier and 5 or 0.6
+if KS.fails>=3 and os.clock()-(KS.failSince or os.clock())>=patience then
+KS.fails,KS.failSince=0,nil
+if KS.good==tier then KS.good=nil end
 KS.tierI=KS.tierI%#list+1
 if KS.tierI==1 then KS.cycles=KS.cycles+1 end
 log("HIT","tier "..tier.." ga ngaruh -> pindah ke "..(list[KS.tierI]or"?"))
 if KS.cycles>=2 then
 KS.cycles=0
-KS.pause=os.clock()+3
+KS.pause=os.clock()+0.8
 KS.tiers=nil
-log("HIT","semua tier gagal 2 putaran -> jeda 3 detik lalu coba lagi dari awal (Salin log)")
+log("HIT","semua tier gagal 2 putaran -> ulang dari awal (Salin log)")
 end
 end
 end
@@ -9096,11 +9058,11 @@ blocked="action/vault"
 end
 if blocked then
 KS.blockSince=KS.blockSince or now
-if blocked=="stun/immobile"or now-KS.blockSince<1.2 then
+if now-KS.blockSince<(blocked=="stun/immobile"and 4 or 1.2)then
 KS.why(now,blocked)
 return
 end
-KS.why(now,blocked.." nyangkut lebih dari 1.2 dtk -> tetap swing")
+KS.why(now,blocked.." nyangkut -> tetap swing")
 else
 KS.blockSince=nil
 end
@@ -9108,6 +9070,8 @@ local r=tgt:FindFirstChild("HumanoidRootPart")
 if not r then return end
 local to=flatv(r.Position-root.Position)
 if to.Magnitude<0.05 then return end
+-- hadapkan badan tepat sebelum swing supaya tidak cuma kamera yang ngelock
+if ML.face or ML.cam then applyBody()end
 local fwd=flatv(root.CFrame.LookVector)
 if fwd.Magnitude>0.01 and math.deg(math.acos(math.clamp(fwd.Unit:Dot(to.Unit),-1,1)))>30 then
 KS.why(now,"badan belum menghadap target")
@@ -10804,6 +10768,56 @@ local function isPlaying(name)
 	return false
 end
 
+---------------------------------------------------------------- musik emote: jangkauan + pembersihan
+-- JANGKAUAN: dibaca dari musik emote ASLI game (punya pemain lain / jalur server) begitu ketemu.
+-- Sebelum ketemu dipakai angka kecil di bawah (ubah kalau mau lebih dekat / jauh).
+local MUSIC_MIN_DEFAULT, MUSIC_MAX_DEFAULT = 8, 40
+local MUSIC_VOL = 0.35 -- volume yang didengar pemain lain
+local BROADCAST_MUSIC = true -- false = musik cuma kedengeran di sisi kamu (berhenti seketika bareng emote, pemain lain nggak dengar)
+local BROADCAST_DELAY = 0.8 -- detik jeda sebelum musik disiarkan ke server; emote yang langsung dibatalkan nggak bocor ke pemain lain
+local RANGE = { min = MUSIC_MIN_DEFAULT, max = MUSIC_MAX_DEFAULT, src = "default" }
+local bcWindow = 0 -- selama jendela ini, Sound baru dianggap hasil siaran kita sendiri (jangan dipelajari)
+
+local songIds = {}
+for _, nm in ipairs(ORDER) do
+	local em = EMOTES[nm]
+	if em and em.song then songIds[idNum(em.song)] = true end
+end
+
+local function elog(m)
+	warn("[EMOTE-MUSIK] " .. tostring(m))
+	pcall(function()
+		local g = (getgenv and getgenv()) or _G
+		g.EmoteMusicLog = g.EmoteMusicLog or {}
+		table.insert(g.EmoteMusicLog, os.date("%H:%M:%S") .. " " .. tostring(m))
+		if #g.EmoteMusicLog > 60 then table.remove(g.EmoteMusicLog, 1) end
+	end)
+end
+
+local function learnRange(snd, why)
+	if os.clock() < bcWindow then return end
+	if not (snd and snd:IsA("Sound")) or isMine(snd) then return end
+	if not songIds[idNum(snd.SoundId) or ""] then return end
+	local mx, mn = snd.RollOffMaxDistance, snd.RollOffMinDistance
+	if mx and mx > 5 and mx < 400 then
+		mn = math.clamp(mn or 8, 1, mx)
+		if RANGE.src ~= why or math.abs(RANGE.max - mx) > 0.5 then
+			RANGE.min, RANGE.max, RANGE.src = mn, mx, why
+			elog(("jangkauan asli terbaca (%s): min %.0f / max %.0f"):format(why, mn, mx))
+		end
+	end
+end
+
+local function learnFromWorld()
+	for _, pl in ipairs(Players:GetPlayers()) do
+		if pl ~= lp and pl.Character then
+			for _, d in ipairs(pl.Character:GetDescendants()) do
+				if d:IsA("Sound") then learnRange(d, "pemain lain") end
+			end
+		end
+	end
+end
+
 -- cari Sound dengan id tertentu yang BUKAN buatan script ini (karakter, SoundService, PlayerGui)
 local function findForeignSound(sid)
 	local roots = { getChar(), SoundService, lp:FindFirstChild("PlayerGui") }
@@ -10811,6 +10825,7 @@ local function findForeignSound(sid)
 		if r then
 			for _, d in ipairs(r:GetDescendants()) do
 				if d:IsA("Sound") and idNum(d.SoundId) == sid and not isMine(d) then
+					learnRange(d, "game asli")
 					return d
 				end
 			end
@@ -10819,16 +10834,102 @@ local function findForeignSound(sid)
 	return nil
 end
 
+-- Sound siaran dibikin SERVER (lewat SoundPlayer): Destroy()/Stop() di client cuma menghapusnya di layar kita sendiri,
+-- pemain lain tetap dengar sampai lagunya habis. Jadi di sini Sound-nya dibisukan + dipantau; kalau server ikut
+-- menghapusnya (AncestryChanged -> nil) tercatat di log, kalau tidak tercatat "MASIH ada di server".
+local srvLeft = {}
+
+local function retireServerSound(d)
+	if srvLeft[d] then return false end
+	local t0 = os.clock()
+	srvLeft[d] = t0
+	pcall(function() d.Volume = 0 d:Stop() end)
+	local conn
+	conn = d.AncestryChanged:Connect(function(_, p)
+		if p then return end
+		conn:Disconnect()
+		srvLeft[d] = nil
+		elog(("server menghapus Sound siaran %.1f dtk setelah stop"):format(os.clock() - t0))
+	end)
+	task.delay(3, function()
+		if srvLeft[d] and d.Parent then
+			elog(("Sound siaran MASIH ada di server %.0f dtk setelah stop (lagu %.0f dtk) -> pemain lain masih dengar"):format(os.clock() - t0, d.TimeLength))
+		end
+	end)
+	return true
+end
+
+-- remote milik game yang namanya berbau musik/emote/stop: dicatat di log; yang namanya "stop" + "sound/music" ikut dicoba saat stop
+local stopRemotes = {}
+task.spawn(function()
+	local names = {}
+	for _, r in ipairs(Remotes:GetDescendants()) do
+		if r:IsA("RemoteEvent") or r:IsA("RemoteFunction") then
+			local n = r.Name:lower()
+			if n:find("sound") or n:find("music") or n:find("emote") or n:find("stop") then
+				names[#names + 1] = (r:GetFullName():gsub("^.-Remotes%.", ""))
+				if r:IsA("RemoteEvent") and n:find("stop") and (n:find("sound") or n:find("music")) then
+					stopRemotes[#stopRemotes + 1] = r
+				end
+			end
+		end
+	end
+	elog("remote terkait musik/emote: " .. (#names > 0 and table.concat(names, ", ") or "-"))
+end)
+
+local function killServerSounds(a)
+	if not a then return end
+	a.bcOn = false -- hentikan siaran ulang
+	local n = 0
+	for _, d in ipairs(a.srv or {}) do
+		if retireServerSound(d) then n += 1 end
+	end
+	a.srv = {}
+	do -- sapu sisa Sound lagu emote yang nempel di karakter kita (bukan buatan script ini)
+		local c = lp.Character
+		if c then
+			for _, d in ipairs(c:GetDescendants()) do
+				if d:IsA("Sound") and songIds[idNum(d.SoundId) or ""] and not isMine(d) and retireServerSound(d) then n += 1 end
+			end
+		end
+	end
+	if a.bcCount and a.bcCount > 0 then
+		elog(("stop '%s': siaran %dx, Sound server dibisukan di sisi kita: %d"):format(a.name, a.bcCount, n))
+	end
+end
+
 local function stopAll(reason, sendServer)
 	local a = active
 	if curTrack then pcall(function() curTrack:Stop(0.15) end) curTrack = nil end
+	-- FIX MUSIK: kalau emote ini pernah nyiarin musik ke server (atau lewat jalur server), StopEmote WAJIB dikirim
+	-- apa pun alasan berhentinya (jalan, jongkok, aksi, dll). Dulu jalur "karakter bergerak" kirim false -> server
+	-- nggak pernah dikasih tau -> musik tetap nyala di pemain lain.
+	local needServer = sendServer or (a and (a.path == "server" or (a.bcCount or 0) > 0)) or false
 	if a then
+		killServerSounds(a)
 		if a.sound then pcall(function() a.sound:Stop(); a.sound:Destroy() end) end
 		for _, p in ipairs(a.props) do pcall(function() p:Destroy() end) end
 	end
 	active = nil
 	playToken += 1
-	if sendServer then pcall(function() EmoteHandler:FireServer("StopEmote") end) end
+	if needServer and reason ~= "respawn" then
+		local tok = playToken
+		local em = a and EMOTES[a.name]
+		local sid = em and em.song and tonumber(idNum(em.song))
+		local function sendStop()
+			pcall(function() EmoteHandler:FireServer("StopEmote") end)
+			if sid and (a.bcCount or 0) > 0 then
+				for _, r in ipairs(stopRemotes) do pcall(function() r:FireServer(sid) end) end
+			end
+		end
+		sendStop()
+		-- ulang beberapa kali (paket bisa kebalap / server lagi sibuk); berhenti kalau udah ada emote baru
+		for _, d in ipairs({ 0.25, 0.7, 1.5 }) do
+			task.delay(d, function()
+				if playToken == tok and active == nil then sendStop() end
+			end)
+		end
+	end
 end
 
 local function playLocalTrack(name)
@@ -10854,11 +10955,33 @@ local function playLocalTrack(name)
 	end)
 end
 
--- siarkan musik lewat remote yang sama dengan NetSound milik game
+-- siarkan musik lewat remote yang sama dengan NetSound milik game.
+-- Sound hasil siaran (kalau server bikin instance) ditangkap supaya bisa dibersihkan + dicatat di log.
+local function watchServerSound(a, sid)
+	local conn
+	conn = workspace.DescendantAdded:Connect(function(d)
+		if not d:IsA("Sound") or idNum(d.SoundId) ~= sid then return end
+		task.defer(function()
+			if not alive or active ~= a then retireServerSound(d) return end
+			table.insert(a.srv, d)
+			local mine = getChar() and d:IsDescendantOf(getChar())
+			-- kita sudah punya suara lokal: salinan server di sisi kita dibisukan (cuma lokal) biar nggak dobel
+			if mine and a.sound then pcall(function() d.Volume = 0 end) end
+			elog(("Sound server muncul: parent=%s looped=%s panjang=%.1fs rolloff=%.0f/%.0f vol=%.2f")
+				:format(d.Parent and d.Parent.Name or "nil", tostring(d.Looped), d.TimeLength, d.RollOffMinDistance, d.RollOffMaxDistance, d.Volume))
+		end)
+	end)
+	task.delay(3, function() conn:Disconnect() end)
+end
+
 local function broadcastMusic(a, sid, hrp)
-	if not SoundPlayer then return end
+	if not SoundPlayer or not a.bcOn or not BROADCAST_MUSIC then return end
+	bcWindow = os.clock() + 3
+	a.bcCount = (a.bcCount or 0) + 1
+	watchServerSound(a, sid)
 	pcall(function()
-		SoundPlayer:FireServer(sid, hrp, 0.35, 100, nil, true, nil, 1)
+		-- (id, parent, volume, rolloffMax, -, true, rolloffMin, pitch)
+		SoundPlayer:FireServer(sid, hrp, MUSIC_VOL, RANGE.max, nil, true, RANGE.min, 1)
 	end)
 end
 
@@ -10867,29 +10990,36 @@ local function startMusic(a)
 	if not e.song then return end
 	local hrp = getHRP()
 	if not hrp then return end
+	learnFromWorld()
+	a.srv, a.bcOn, a.bcCount = {}, true, 0
 	local s = Instance.new("Sound")
 	s.Name = "EW_EmoteSound"
 	s.SoundId = e.song
 	s.Volume = 0.45
 	s.Looped = true
-	s.RollOffMaxDistance = 100
+	s.RollOffMinDistance = RANGE.min
+	s.RollOffMaxDistance = RANGE.max
+	s.RollOffMode = Enum.RollOffMode.InverseTapered
 	s:SetAttribute("EW_local", true)
 	if e.songStart then s.TimePosition = e.songStart end
 	s.Parent = hrp
 	s:Play()
 	a.sound = s
 	local sid = idNum(e.song)
-	broadcastMusic(a, sid, hrp)
-	-- ulangi siaran setiap lagu selesai selama emote masih jalan
+	elog(("mulai '%s' | jangkauan %.0f/%.0f (%s)"):format(a.name, RANGE.min, RANGE.max, RANGE.src))
+	-- siaran ke server ditunda sebentar (emote yang langsung dibatalkan nggak sempat bocor ke pemain lain),
+	-- lalu diulang setiap lagu selesai selama emote masih jalan
 	task.spawn(function()
-		local waited = 0
-		while alive and active == a and (not s.IsLoaded or s.TimeLength <= 0) and waited < 4 do task.wait(0.25); waited += 0.25 end
+		local function going() return alive and active == a and a.bcOn end
+		local t0 = os.clock()
+		while going() and os.clock() - t0 < BROADCAST_DELAY do task.wait(0.1) end
+		while going() and (not s.IsLoaded or s.TimeLength <= 0) and os.clock() - t0 < BROADCAST_DELAY + 2 do task.wait(0.1) end
 		local len = (s.TimeLength > 1) and s.TimeLength or 30
-		while alive and active == a do
-			task.wait(len)
-			if alive and active == a then
-				broadcastMusic(a, sid, getHRP() or hrp)
-			end
+		while going() do
+			broadcastMusic(a, sid, getHRP() or hrp)
+			local tb = os.clock()
+			-- tunggu per 0.25 dtk supaya berhenti seketika begitu emote dihentikan / diganti
+			while going() and os.clock() - tb < len do task.wait(0.25) end
 		end
 	end)
 end
@@ -11002,6 +11132,7 @@ local function bindChar(c)
 	end
 end
 track(lp.CharacterAdded:Connect(function(c)
+	if active then pcall(killServerSounds, active) if active.sound then pcall(function() active.sound:Destroy() end) end end
 	curTrack, active = nil, nil
 	task.spawn(bindChar, c)
 end))
@@ -11401,11 +11532,35 @@ end))
 local started = os.clock()
 local removed = {}
 
+local originals = {} -- { [instance] = { prop, value } }
+local function override(o, prop, value)
+	if originals[o] then return false end
+	originals[o] = { prop, o[prop] }
+	o[prop] = value
+	return true
+end
+
+local function suppress(o)
+	local prop, value
+	if o:IsA("GuiObject") then prop, value = "Visible", false
+	elseif o:IsA("ScreenGui") then prop, value = "Enabled", false
+	elseif o:IsA("LocalScript") then prop, value = "Disabled", true
+	else return end
+	if override(o, prop, value) then
+		track(o:GetPropertyChangedSignal(prop):Connect(function()
+			if alive and o[prop] ~= value then o[prop] = value end
+		end))
+	end
+end
+
 local function ensureOpener(eg)
 	local eb = eg:FindFirstChild("emotebut")
 	local btn = eb and eb:FindFirstChild("emote")
 	if btn and btn ~= boundBtn and btn:IsA("GuiButton") then
 		boundBtn = btn
+		local ic = btn:FindFirstChild("icon")
+		if ic then pcall(function() originals[ic] = originals[ic] or { "Image", ic.Image } end) end
+		override(eb, "Visible", true)
 		eb.Visible = true
 		track(btn.MouseButton1Down:Connect(toggleWheel))
 	elseif eb and not eb.Visible then
@@ -11413,7 +11568,7 @@ local function ensureOpener(eg)
 	end
 end
 
-local acc = 0
+local acc = 0.5
 track(RunService.Heartbeat:Connect(function(dt)
 	if not alive then return end
 
@@ -11446,8 +11601,7 @@ track(RunService.Heartbeat:Connect(function(dt)
 		for _, n in ipairs({ "EmoteWheel", "EmoteWheelvip", "emoteschecker" }) do
 			local o = eg:FindFirstChild(n)
 			if o then
-				pcall(function() o:Destroy() end)
-				removed[n] = true
+				pcall(suppress, o)
 			end
 		end
 		ensureOpener(eg)
@@ -11468,7 +11622,10 @@ end))
 local function destroy()
 	alive = false
 	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
-	stopAll("script dihentikan", false)
+	stopAll("script dihentikan", true)
+	for o, orig in pairs(originals) do
+		pcall(function() o[orig[1]] = orig[2] end)
+	end
 	pcall(function() gui:Destroy() end)
 	__genv().EmoteUnlock = nil
 end
@@ -11703,7 +11860,7 @@ errX=Color3.fromRGB(107,17,32),
 local FD,FB,FS=Enum.Font.GothamBold,Enum.Font.GothamMedium,Enum.Font.Gotham
 local CFGFILE="AP13_hub.json"
 local S={
-op=74,sc=100,accent=6,ui=2,motion=true,mute=true,leafGuard=true,autosave=true,
+op=74,sc=100,accent=6,ui=2,motion=true,mute=true,leafGuard=true,autosave=true,emote=true,
 mini=false,fx=false,fxv=2,intro=true,fxFight=true,
 hk={hub="RightAlt",lag="F4"},
 wp=nil,fp=nil,mp=nil,
@@ -11724,7 +11881,7 @@ local function bool(k)if type(d[k])=="boolean"then S[k]=d[k]end end
 num("op",30,95);num("sc",70,130);num("accent",1,#ACCENTS)
 S.accent=math.floor(S.accent)
 if d.ui~=2 then S.accent=#ACCENTS end
-bool("motion");bool("mute");bool("leafGuard");bool("autosave");bool("mini");bool("fx");bool("intro");bool("fxFight")
+bool("motion");bool("mute");bool("leafGuard");bool("autosave");bool("mini");bool("fx");bool("intro");bool("fxFight");bool("emote")
 if d.fxv~=2 then S.fx=false end
 if type(d.hk)=="table"then
 for k,v in pairs(d.hk)do
@@ -14002,6 +14159,13 @@ ch.m("Memori",math.floor(V.sys.mem).." MB",TH.blue)
 ch.s("Sesi",mmss(os.clock()-START),TH.mute)
 end)
 W.btnRow(p,{{"Nyalakan semua","pri",K.allOn},{"Matikan semua","norm",K.allOff}})
+W.toggle(W.section(p,"Emote",true),"Emote wheel","Matikan untuk kembali ke emote bawaan game",
+function()return S.emote end,
+function()
+S.emote=not S.emote
+K.saveSoon()
+K.emoteApply()
+end)
 local sh=W.section(p,"Riwayat FPS",false)
 W.spark(sh,HIST.fps,144,col,"Riwayat FPS","",function(_,mn)
 if not mn then return"menunggu",TH.mute end
@@ -14022,6 +14186,19 @@ local lh=new("Frame",{Size=UDim2.new(1,0,0,0),AutomaticSize=AUTO_Y,BackgroundTra
 padd(lh,10,0,10,0);vlist(lh,6)
 UI.log=label(lh,"",11.5,TH.mute,MONO,{Size=UDim2.new(1,0,0,0),AutomaticSize=AUTO_Y,TextWrapped=true,RichText=true,LayoutOrder=2})
 renderLog()
+end
+-- samakan status emote wheel dengan setelan; aman ditekan berkali-kali
+function K.emoteApply()
+if K.emoteBusy then return end
+K.emoteBusy=true
+task.spawn(function()
+if S.emote and not env.EmoteUnlock then
+local ok,e=pcall(__startEmote)
+if not ok then log("Emote wheel: "..tostring(e):sub(1,80),"err")end
+end
+if not S.emote and env.EmoteUnlock then pcall(env.EmoteUnlock.destroy)end
+K.emoteBusy=false
+end)
 end
 function K.act(name)
 if MOD.par.state~="ready"or not(AP and type(AP.Act)=="table"and type(AP.Act[name])=="function")then K.ready(MOD.par);return end
@@ -14855,10 +15032,7 @@ task.spawn(function()
 local ok,e=pcall(function()KTAPI=__startKT(S.kt)end)
 if not ok then log("Killer toolkit: "..tostring(e):sub(1,80),"err")end
 end)
-task.spawn(function()
-local ok,e=pcall(__startEmote)
-if not ok then log("Emote wheel: "..tostring(e):sub(1,80),"err")end
-end)
+K.emoteApply()
 env.__AP13_EXTRA_STOP=function()
 pcall(function()if env.EmoteUnlock and env.EmoteUnlock.destroy then env.EmoteUnlock.destroy()end end)
 pcall(function()if KTAPI then KTAPI.destroy()end end)
